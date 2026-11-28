@@ -96,18 +96,29 @@ public final class ModerationEngine {
     private ModerationDecision act(Detection detection, FlagSeverity severity, StrikeTracker.Admission admission, Instant now) {
         UUID playerId = detection.playerId();
         boolean escalation = admission.kind() == StrikeTracker.AdmissionKind.ESCALATION;
+        boolean reportOnly = settings.isReportOnly(severity);
+        boolean priorRecordedStrike = escalation
+                && admission.prior().map(prior -> !settings.isReportOnly(prior.severity())).orElse(false);
+        boolean recordStrike = !reportOnly && !priorRecordedStrike;
         List<String> words = detection.matchedWords();
-        int strikes = escalation
-                ? tracker.strikesInWindow(playerId, now)
-                : tracker.recordStrike(playerId, detection.playerName(), severity, words, detection.transcript(), now);
-        Optional<VoiceAction> action = settings.actionFor(severity, strikes);
+        int strikes;
         if (escalation) {
+            int existingStrikes = tracker.strikesInWindow(playerId, now);
             Optional<VoiceAction> previous = admission.prior().flatMap(UtteranceVerdict::action);
-            if (rank(action) <= rank(previous)) {
+            Optional<VoiceAction> candidate = settings.actionFor(severity, recordStrike ? existingStrikes + 1 : existingStrikes);
+            if (rank(candidate) <= rank(previous)) {
                 tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.confirmed(severity, previous), now);
-                return ModerationDecision.duplicate(detection, severity, strikes);
+                return ModerationDecision.duplicate(detection, severity, existingStrikes);
             }
+            strikes = recordStrike
+                    ? tracker.recordStrike(playerId, detection.playerName(), severity, words, detection.transcript(), now)
+                    : existingStrikes;
+        } else {
+            strikes = recordStrike
+                    ? tracker.recordStrike(playerId, detection.playerName(), severity, words, detection.transcript(), now)
+                    : tracker.strikesInWindow(playerId, now);
         }
+        Optional<VoiceAction> action = settings.actionFor(severity, strikes);
         tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.confirmed(severity, action), now);
 
         CustomCommandPlan plan = commands.plan(playerId, detection.playerName(), words, detection.transcript(), action, !escalation);
@@ -120,7 +131,7 @@ public final class ModerationEngine {
                 detection,
                 Optional.of(severity),
                 action,
-                !escalation,
+                recordStrike,
                 strikes,
                 action.orElse(null) == VoiceAction.WARN && settings.autoWarnBuiltin() && builtinWarnAllowed(plan),
                 isMute && settings.autoMuteBuiltin() && builtinMuteAllowed(plan),

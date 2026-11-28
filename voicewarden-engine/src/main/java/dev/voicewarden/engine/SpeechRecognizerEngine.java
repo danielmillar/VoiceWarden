@@ -17,6 +17,14 @@ public interface SpeechRecognizerEngine extends AutoCloseable {
 
     VerificationOutput verifyUtterance(UUID playerId, long utteranceId, String primaryTranscript, short[] pcm16k);
 
+    default AudioTagger.Output tagAudio(UUID playerId, long utteranceId, short[] pcm16k) {
+        return AudioTagger.Output.EMPTY;
+    }
+
+    default boolean hasAudioTagger() {
+        return false;
+    }
+
     void dropUtterance(UUID playerId, long utteranceId);
 
     default void clearAllStreams() {

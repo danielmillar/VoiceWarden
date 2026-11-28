@@ -155,6 +155,34 @@ class DiscordWebhookClientTest {
     }
 
     @Test
+    void soundboardMusicAndSoundEffectCardsCarryTailoredTitlesAndMetrics() throws Exception {
+        client(target(IncludeTranscriptMode.FLAGGED, false, false), WebhookTarget.disabled(), WebhookTarget.disabled(), 0);
+
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                STEVE, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, sine(1_600), 3, 0.91, "3x in 60s");
+        client.sendMicSpam(MicSpamWebhookPayload.of(soundboard, "Steve", VoiceAction.WARN, TS)).get(5, TimeUnit.SECONDS);
+        String sbBody = allText(container(json(server.received().getLast())));
+        assertTrue(sbBody.contains("## Voice soundboard spam: Steve"), sbBody);
+        assertTrue(sbBody.contains("**Repeats** 3x"), sbBody);
+        assertTrue(sbBody.contains("**Similarity** 91%"), sbBody);
+
+        AcousticAbuseEvent music = new AcousticAbuseEvent(
+                STEVE, AcousticAbuseEvent.Kind.MUSIC, 6_000, 0.0, 10_000, sine(1_600), 2, 0.87, "Music");
+        client.sendMicSpam(MicSpamWebhookPayload.of(music, "Steve", VoiceAction.MUTE, TS)).get(5, TimeUnit.SECONDS);
+        String musicBody = allText(container(json(server.received().getLast())));
+        assertTrue(musicBody.contains("## Voice music spam: Steve"), musicBody);
+        assertTrue(musicBody.contains("**Confidence** 87%"), musicBody);
+
+        AcousticAbuseEvent sfx = new AcousticAbuseEvent(
+                STEVE, AcousticAbuseEvent.Kind.SOUND_EFFECT, 9_000, 0.0, 1_100, sine(1_600), 2, 0.83, "Air horn, truck horn");
+        client.sendMicSpam(MicSpamWebhookPayload.of(sfx, "Steve", VoiceAction.WARN, TS)).get(5, TimeUnit.SECONDS);
+        String sfxBody = allText(container(json(server.received().getLast())));
+        assertTrue(sfxBody.contains("## Voice sound effect spam: Steve"), sfxBody);
+        assertTrue(sfxBody.contains("**Sound** Air horn, truck horn"), sfxBody);
+        assertTrue(sfxBody.contains("**Hits** 2x"), sfxBody);
+    }
+
+    @Test
     void confirmedFlagShowsActionAndNoUnconfirmedTag() throws Exception {
         client(target(IncludeTranscriptMode.BOTH, false, false), WebhookTarget.disabled(), WebhookTarget.disabled(), 0);
         client.sendFlag(flag(ConfirmationState.CONFIRMED, null)).get(5, TimeUnit.SECONDS);

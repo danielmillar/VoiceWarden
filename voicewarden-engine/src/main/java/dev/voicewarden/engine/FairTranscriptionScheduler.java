@@ -36,8 +36,14 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
         void publish(long sessionId, IpcMessage.TranscriptResult result);
     }
 
+    @FunctionalInterface
+    public interface SessionTagSink {
+        void publish(long sessionId, IpcMessage.AudioTagResult result);
+    }
+
     private final SpeechRecognizerEngine engine;
     private final SessionResultSink sink;
+    private final SessionTagSink tagSink;
     private final int maxQueuedPerLane;
     private final ReentrantLock lock = new ReentrantLock();
     private final Condition changed = lock.newCondition();
@@ -55,9 +61,14 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
     private int queued;
     private boolean closed;
 
-    private FairTranscriptionScheduler(SpeechRecognizerEngine engine, SessionResultSink sink, int maxQueuedPerLane) {
+    private FairTranscriptionScheduler(
+            SpeechRecognizerEngine engine,
+            SessionResultSink sink,
+            SessionTagSink tagSink,
+            int maxQueuedPerLane) {
         this.engine = engine;
         this.sink = sink;
+        this.tagSink = tagSink;
         this.maxQueuedPerLane = maxQueuedPerLane;
     }
 
@@ -75,15 +86,25 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
             SessionResultSink sink,
             int workerCount,
             int maxQueuedPerLane) {
+        return startWithSessions(engine, sink, (sessionId, result) -> { }, workerCount, maxQueuedPerLane);
+    }
+
+    public static FairTranscriptionScheduler startWithSessions(
+            SpeechRecognizerEngine engine,
+            SessionResultSink sink,
+            SessionTagSink tagSink,
+            int workerCount,
+            int maxQueuedPerLane) {
         Objects.requireNonNull(engine, "engine");
         Objects.requireNonNull(sink, "sink");
+        Objects.requireNonNull(tagSink, "tagSink");
         if (workerCount < 1) {
             throw new IllegalArgumentException("workerCount must be at least 1, got " + workerCount);
         }
         if (maxQueuedPerLane < 1) {
             throw new IllegalArgumentException("maxQueuedPerLane must be at least 1, got " + maxQueuedPerLane);
         }
-        FairTranscriptionScheduler scheduler = new FairTranscriptionScheduler(engine, sink, maxQueuedPerLane);
+        FairTranscriptionScheduler scheduler = new FairTranscriptionScheduler(engine, sink, tagSink, maxQueuedPerLane);
         for (int i = 0; i < workerCount; i++) {
             scheduler.workers.add(Thread.ofPlatform()
                     .name("voicewarden-transcriber-" + i)
@@ -118,6 +139,11 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
     public boolean submitVerify(IpcMessage.VerifyRequest request, long sessionId) {
         return submit(new TranscriptionJob.Verify(request.playerId(), request.utteranceId(),
                 request.primaryTranscript(), request.pcm16(), System.nanoTime()), sessionId);
+    }
+
+    public boolean submitTag(IpcMessage.AudioTagRequest request, long sessionId) {
+        return submit(new TranscriptionJob.Tag(request.playerId(), request.utteranceId(),
+                request.durationMs(), request.pcm16(), System.nanoTime()), sessionId);
     }
 
     public boolean submit(TranscriptionJob job) {
@@ -273,15 +299,22 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
                 return;
             }
             try {
-                IpcMessage.TranscriptResult result = execute(running.job);
-                if (running.cancelled) {
-                    if (running.job instanceof TranscriptionJob.Live live) {
-                        lastLive.computeIfPresent(live.playerId(),
-                                (id, last) -> last.utteranceId() == live.utteranceId() ? null : last);
-                        engine.dropUtterance(live.playerId(), live.utteranceId());
+                if (running.job instanceof TranscriptionJob.Tag tagJob) {
+                    IpcMessage.AudioTagResult tagResult = executeTag(tagJob);
+                    if (!running.cancelled && tagResult != null) {
+                        tagSink.publish(running.sessionId, tagResult);
                     }
-                } else if (result != null) {
-                    sink.publish(running.sessionId, result);
+                } else {
+                    IpcMessage.TranscriptResult result = execute(running.job);
+                    if (running.cancelled) {
+                        if (running.job instanceof TranscriptionJob.Live live) {
+                            lastLive.computeIfPresent(live.playerId(),
+                                    (id, last) -> last.utteranceId() == live.utteranceId() ? null : last);
+                            engine.dropUtterance(live.playerId(), live.utteranceId());
+                        }
+                    } else if (result != null) {
+                        sink.publish(running.sessionId, result);
+                    }
                 }
             } catch (RuntimeException e) {
                 LOG.warn("Could not publish the transcript for player {} utterance {}", running.job.playerId(),
@@ -383,12 +416,31 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
                 case TranscriptionJob.Live live -> executeLive(live);
                 case TranscriptionJob.Final fin -> executeFinal(fin);
                 case TranscriptionJob.Verify verify -> executeVerify(verify);
+                case TranscriptionJob.Tag tag -> null;
             };
         } catch (RuntimeException e) {
             failed.incrementAndGet();
             LOG.warn("Transcription of {} for player {} utterance {} failed", job.getClass().getSimpleName(),
                     job.playerId(), job.utteranceId(), e);
             return failureResult(job);
+        }
+    }
+
+    private IpcMessage.AudioTagResult executeTag(TranscriptionJob.Tag tag) {
+        if (!engine.hasAudioTagger()) {
+            return null;
+        }
+        try {
+            AudioTagger.Output out = engine.tagAudio(tag.playerId(), tag.utteranceId(), tag.pcm16k());
+            if (out.topTags().isEmpty()) {
+                return null;
+            }
+            return new IpcMessage.AudioTagResult(tag.playerId(), tag.utteranceId(), tag.durationMs(),
+                    out.musicScore(), out.speechScore(), out.topTags(), latencyMs(tag));
+        } catch (RuntimeException e) {
+            failed.incrementAndGet();
+            LOG.warn("Audio tagging for player {} utterance {} failed", tag.playerId(), tag.utteranceId(), e);
+            return null;
         }
     }
 
@@ -431,6 +483,7 @@ public final class FairTranscriptionScheduler implements AutoCloseable {
                     true, false, false, ConfirmationState.UNCHECKED, "", "", latencyMs(fin));
             case TranscriptionJob.Verify verify -> new IpcMessage.TranscriptResult(verify.playerId(),
                     verify.utteranceId(), true, false, true, ConfirmationState.UNCHECKED, "", "", latencyMs(verify));
+            case TranscriptionJob.Tag tag -> null;
         };
     }
 

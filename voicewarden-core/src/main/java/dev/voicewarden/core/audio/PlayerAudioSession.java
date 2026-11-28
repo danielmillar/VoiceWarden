@@ -12,7 +12,11 @@ public final class PlayerAudioSession implements AutoCloseable {
     public static final long NO_UTTERANCE = 0L;
     public static final int PACKET_TIMEOUT_FLOOR_MS = 200;
     public static final int POST_ROLL_MS = 160;
+    public static final int TAG_SLICE_MS = 5_000;
+    public static final int TAG_MIN_SLICE_MS = 350;
     private static final int POST_ROLL_SAMPLES_16K = POST_ROLL_MS * AudioFormat.SAMPLES_PER_MS_16K;
+    private static final int TAG_SLICE_SAMPLES_16K = TAG_SLICE_MS * AudioFormat.SAMPLES_PER_MS_16K;
+    private static final int TAG_MIN_SLICE_SAMPLES_16K = TAG_MIN_SLICE_MS * AudioFormat.SAMPLES_PER_MS_16K;
 
     private final UUID playerId;
     private final OpusAudioDecoder decoder;
@@ -23,6 +27,7 @@ public final class PlayerAudioSession implements AutoCloseable {
     private final short[] decodeBuffer = new short[AudioFormat.MAX_FRAME_SAMPLES_48K];
     private final short[] decimatedBuffer = new short[AudioFormat.MAX_FRAME_SAMPLES_16K];
     private final AcousticAbuseDetector abuse;
+    private final SoundboardRepeatDetector soundboard;
 
     private AudioConfig config;
     private VoiceActivityDetector vad;
@@ -32,6 +37,7 @@ public final class PlayerAudioSession implements AutoCloseable {
     private int voicedStart;
     private int lastActiveEnd;
     private int liveEmitted;
+    private int tagEmitted;
     private long currentUtteranceId = NO_UTTERANCE;
     private int liveChunkIndex;
     private long droppedUtteranceId = NO_UTTERANCE;
@@ -57,6 +63,7 @@ public final class PlayerAudioSession implements AutoCloseable {
         this.counters = counters;
         this.vad = new VoiceActivityDetector(config);
         this.abuse = new AcousticAbuseDetector(playerId, config.micSpam());
+        this.soundboard = new SoundboardRepeatDetector(playerId, config.soundboardSpam());
     }
 
     public void onFrame(PooledOpusFrame frame) {
@@ -120,7 +127,7 @@ public final class PlayerAudioSession implements AutoCloseable {
         }
         discardUntilSilence = false;
         utteranceOpen = false;
-        abuse.reset();
+        abuse.onSpeakingStopped(lastFrameMs).ifPresent(sink::onAcousticAbuse);
         vad.reset();
         decimator.reset();
         decoder.reset();
@@ -162,6 +169,7 @@ public final class PlayerAudioSession implements AutoCloseable {
         config = newConfig;
         vad = new VoiceActivityDetector(newConfig);
         abuse.reconfigure(newConfig.micSpam());
+        soundboard.reconfigure(newConfig.soundboardSpam());
     }
 
     public UUID playerId() {
@@ -191,6 +199,7 @@ public final class PlayerAudioSession implements AutoCloseable {
     @Override
     public void close() {
         speakingStopped();
+        soundboard.clearHistory();
         decoder.close();
     }
 
@@ -201,6 +210,7 @@ public final class PlayerAudioSession implements AutoCloseable {
         voicedStart = Math.max(0, preRoll - vad.onsetLength());
         lastActiveEnd = preRoll;
         emitLiveChunks();
+        emitTagSlices();
         if (utteranceLength == utterance.length) {
             finishUtterance(true);
         }
@@ -233,6 +243,7 @@ public final class PlayerAudioSession implements AutoCloseable {
                 lastActiveEnd = utteranceLength;
             }
             emitLiveChunks();
+            emitTagSlices();
             position += run;
             remaining -= run;
             if (utteranceLength == utterance.length) {
@@ -253,6 +264,18 @@ public final class PlayerAudioSession implements AutoCloseable {
         }
     }
 
+    private void emitTagSlices() {
+        if (!config.musicSpam().taggingRequired()) {
+            return;
+        }
+        while (utteranceLength - tagEmitted >= TAG_SLICE_SAMPLES_16K) {
+            short[] slice = Arrays.copyOfRange(utterance, tagEmitted, tagEmitted + TAG_SLICE_SAMPLES_16K);
+            tagEmitted += TAG_SLICE_SAMPLES_16K;
+            sink.onAudioTagSlice(new AudioTagSlice(playerId, currentUtteranceId,
+                    Math.toIntExact(AudioFormat.durationMs16k(slice.length)), slice));
+        }
+    }
+
     private void finishUtterance(boolean capped) {
         if (!utteranceOpen) {
             return;
@@ -264,11 +287,24 @@ public final class PlayerAudioSession implements AutoCloseable {
         }
         int voicedEnd = capped ? utteranceLength : lastActiveEnd;
         int voiced = voicedEnd - voicedStart;
+        int end = capped ? utteranceLength : Math.min(utteranceLength, lastActiveEnd + POST_ROLL_SAMPLES_16K);
+        if (voicedEnd > 0 && end > tagEmitted && config.musicSpam().taggingRequired()) {
+            int tailLength = end - tagEmitted;
+            if (tailLength >= TAG_MIN_SLICE_SAMPLES_16K) {
+                short[] tagTail = Arrays.copyOfRange(utterance, tagEmitted, end);
+                sink.onAudioTagSlice(new AudioTagSlice(playerId, currentUtteranceId,
+                        Math.toIntExact(AudioFormat.durationMs16k(tagTail.length)), tagTail));
+            }
+        }
         if (voicedEnd > 0 && voiced >= config.minAudioSamples16k()) {
-            int end = capped ? utteranceLength : Math.min(utteranceLength, lastActiveEnd + POST_ROLL_SAMPLES_16K);
             short[] pcm = Arrays.copyOf(utterance, end);
+            soundboard.processClip(pcm, lastFrameMs).ifPresent(sink::onAcousticAbuse);
             sink.onFinalUtterance(new FinalUtterance(playerId, currentUtteranceId, pcm, AudioFormat.durationMs16k(end)));
         } else {
+            if (voicedEnd > 0 && voiced >= config.soundboardSpam().minClipMs() * AudioFormat.SAMPLES_PER_MS_16K) {
+                short[] pcm = Arrays.copyOf(utterance, end);
+                soundboard.processClip(pcm, lastFrameMs).ifPresent(sink::onAcousticAbuse);
+            }
             counters.utterancesDiscardedTooShort.increment();
         }
         resetUtteranceBuffer();
@@ -279,6 +315,7 @@ public final class PlayerAudioSession implements AutoCloseable {
         voicedStart = 0;
         lastActiveEnd = 0;
         liveEmitted = 0;
+        tagEmitted = 0;
         liveChunkIndex = 0;
     }
 }

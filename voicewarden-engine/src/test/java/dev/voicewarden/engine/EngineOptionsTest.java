@@ -57,6 +57,21 @@ class EngineOptionsTest {
     }
 
     @Test
+    void audioTaggingFlagsParseAndValidate() {
+        EngineOptions defaults = EngineOptions.parse(new String[] {"--ipc-port", "1"});
+        assertEquals(AudioTaggingSettings.DEFAULTS, defaults.audioTagging());
+
+        EngineOptions mini = EngineOptions.parse(new String[] {"--ipc-port", "1", "--audio-tagging-model", "mini"});
+        assertEquals(new AudioTaggingSettings(true, AudioTaggingSettings.Model.MINI), mini.audioTagging());
+
+        EngineOptions off = EngineOptions.parse(new String[] {"--ipc-port", "1", "--no-audio-tagging"});
+        assertFalse(off.audioTagging().enabled());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--audio-tagging-model", "huge"}));
+    }
+
+    @Test
     void rejectsBadSileroVadArguments() {
         for (String[] bad : new String[][] {
             {"--vad-threshold", "0"}, {"--vad-threshold", "1"}, {"--vad-threshold", "loud"}, {"--vad-threshold", "NaN"},

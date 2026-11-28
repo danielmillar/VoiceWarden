@@ -13,7 +13,8 @@ public record EngineOptions(
         int maxQueuedPerLane,
         boolean autoDownload,
         boolean doubleCheck,
-        SileroVadSettings sileroVad) {
+        SileroVadSettings sileroVad,
+        AudioTaggingSettings audioTagging) {
 
     public static final String ARG_PROFILE = "--profile";
     public static final String ARG_MODELS_DIR = "--models-dir";
@@ -26,12 +27,15 @@ public record EngineOptions(
     public static final String ARG_VAD_THRESHOLD = "--vad-threshold";
     public static final String ARG_VAD_MIN_SPEECH_MS = "--vad-min-speech-ms";
     public static final String ARG_VAD_MIN_SILENCE_MS = "--vad-min-silence-ms";
+    public static final String ARG_NO_AUDIO_TAGGING = "--no-audio-tagging";
+    public static final String ARG_AUDIO_TAGGING_MODEL = "--audio-tagging-model";
 
     public static final String USAGE = "Usage: voicewarden-engine (" + IpcEndpoint.ARG_SOCKET + " <path> | "
             + IpcEndpoint.ARG_PORT + " <port>) [" + ARG_PROFILE + " ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] ["
             + ARG_MODELS_DIR + " <dir>] [" + ARG_THREADS + " <n>] [" + ARG_WORKERS + " <n>] [" + ARG_MAX_QUEUED
             + " <n>] [" + ARG_NO_AUTO_DOWNLOAD + "] [" + ARG_NO_DOUBLE_CHECK + "] [" + ARG_NO_SILERO_VAD + "] ["
-            + ARG_VAD_THRESHOLD + " <0-1>] [" + ARG_VAD_MIN_SPEECH_MS + " <ms>] [" + ARG_VAD_MIN_SILENCE_MS + " <ms>]\n"
+            + ARG_VAD_THRESHOLD + " <0-1>] [" + ARG_VAD_MIN_SPEECH_MS + " <ms>] [" + ARG_VAD_MIN_SILENCE_MS + " <ms>] ["
+            + ARG_NO_AUDIO_TAGGING + "] [" + ARG_AUDIO_TAGGING_MODEL + " TINY|MINI]\n"
             + "The supervisor passes the IPC auth token in the VOICEWARDEN_IPC_TOKEN environment variable.";
 
     public EngineOptions {
@@ -39,6 +43,7 @@ public record EngineOptions(
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(modelsDir, "modelsDir");
         Objects.requireNonNull(sileroVad, "sileroVad");
+        Objects.requireNonNull(audioTagging, "audioTagging");
     }
 
     public static int defaultThreads() {
@@ -60,6 +65,8 @@ public record EngineOptions(
         float vadThreshold = SileroVadSettings.DEFAULT_THRESHOLD;
         int vadMinSpeechMs = SileroVadSettings.DEFAULT_MIN_SPEECH_MS;
         int vadMinSilenceMs = SileroVadSettings.DEFAULT_MIN_SILENCE_MS;
+        boolean audioTagging = true;
+        AudioTaggingSettings.Model audioTaggingModel = AudioTaggingSettings.Model.TINY;
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
@@ -76,6 +83,8 @@ public record EngineOptions(
                 case ARG_VAD_THRESHOLD -> vadThreshold = fraction(value(args, ++i, arg), arg);
                 case ARG_VAD_MIN_SPEECH_MS -> vadMinSpeechMs = positive(value(args, ++i, arg), arg);
                 case ARG_VAD_MIN_SILENCE_MS -> vadMinSilenceMs = positive(value(args, ++i, arg), arg);
+                case ARG_NO_AUDIO_TAGGING -> audioTagging = false;
+                case ARG_AUDIO_TAGGING_MODEL -> audioTaggingModel = AudioTaggingSettings.Model.parse(value(args, ++i, arg));
                 default -> throw new IllegalArgumentException("Unknown engine argument '" + arg + "'");
             }
         }
@@ -92,8 +101,9 @@ public record EngineOptions(
                 : IpcEndpoint.fromEngineArgs(new String[] {IpcEndpoint.ARG_PORT, port});
         boolean doubleCheck = !noDoubleCheck && profile.defaultDoubleCheck() && profile.verifier().isPresent();
         SileroVadSettings vad = new SileroVadSettings(sileroVad, vadThreshold, vadMinSpeechMs, vadMinSilenceMs);
+        AudioTaggingSettings tagging = new AudioTaggingSettings(audioTagging, audioTaggingModel);
         return new EngineOptions(endpoint, profile, modelsDir.toAbsolutePath().normalize(), threads, workers, maxQueued,
-                autoDownload, doubleCheck, vad);
+                autoDownload, doubleCheck, vad, tagging);
     }
 
     private static String value(String[] args, int index, String flag) {

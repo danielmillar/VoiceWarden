@@ -7,6 +7,9 @@ public interface EngineResultListener {
     default void onTranscript(IpcMessage.TranscriptResult result) {
     }
 
+    default void onAudioTag(IpcMessage.AudioTagResult result) {
+    }
+
     default void onPong(long nonce, double roundTripMs) {
     }
 

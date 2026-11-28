@@ -12,7 +12,9 @@ public record AudioConfig(
         int workerQueueCapacity,
         int framePoolCapacity,
         int maxOpusFrameBytes,
-        MicSpamConfig micSpam) {
+        MicSpamConfig micSpam,
+        SoundboardSpamConfig soundboardSpam,
+        MusicSpamConfig musicSpam) {
 
     public static final int DEFAULT_SILENCE_THRESHOLD_MS = 500;
     public static final int DEFAULT_MIN_AUDIO_DURATION_MS = 200;
@@ -59,6 +61,38 @@ public record AudioConfig(
         framePoolCapacity = clamp(framePoolCapacity, MIN_POOL_CAPACITY, MAX_POOL_CAPACITY);
         maxOpusFrameBytes = clamp(maxOpusFrameBytes, MIN_OPUS_FRAME_BYTES, MAX_OPUS_FRAME_BYTES);
         micSpam = micSpam == null ? MicSpamConfig.defaults() : micSpam;
+        soundboardSpam = soundboardSpam == null ? SoundboardSpamConfig.defaults() : soundboardSpam;
+        musicSpam = musicSpam == null ? MusicSpamConfig.defaults() : musicSpam;
+    }
+
+    public AudioConfig(
+            int silenceThresholdMs,
+            int minAudioDurationMs,
+            int maxUtteranceSeconds,
+            boolean liveDetection,
+            int liveChunkMs,
+            int preRollMs,
+            double vadRmsThreshold,
+            int workerThreads,
+            int workerQueueCapacity,
+            int framePoolCapacity,
+            int maxOpusFrameBytes,
+            MicSpamConfig micSpam) {
+        this(
+                silenceThresholdMs,
+                minAudioDurationMs,
+                maxUtteranceSeconds,
+                liveDetection,
+                liveChunkMs,
+                preRollMs,
+                vadRmsThreshold,
+                workerThreads,
+                workerQueueCapacity,
+                framePoolCapacity,
+                maxOpusFrameBytes,
+                micSpam,
+                SoundboardSpamConfig.defaults(),
+                MusicSpamConfig.defaults());
     }
 
     public static AudioConfig defaults() {
@@ -82,7 +116,9 @@ public record AudioConfig(
                 .workerQueueCapacity(workerQueueCapacity)
                 .framePoolCapacity(framePoolCapacity)
                 .maxOpusFrameBytes(maxOpusFrameBytes)
-                .micSpam(micSpam);
+                .micSpam(micSpam)
+                .soundboardSpam(soundboardSpam)
+                .musicSpam(musicSpam);
     }
 
     public int silenceThresholdSamples16k() {
@@ -122,6 +158,8 @@ public record AudioConfig(
         private int framePoolCapacity = DEFAULT_FRAME_POOL_CAPACITY;
         private int maxOpusFrameBytes = DEFAULT_MAX_OPUS_FRAME_BYTES;
         private MicSpamConfig micSpam = MicSpamConfig.defaults();
+        private SoundboardSpamConfig soundboardSpam = SoundboardSpamConfig.defaults();
+        private MusicSpamConfig musicSpam = MusicSpamConfig.defaults();
 
         private Builder() {
         }
@@ -186,6 +224,16 @@ public record AudioConfig(
             return this;
         }
 
+        public Builder soundboardSpam(SoundboardSpamConfig value) {
+            soundboardSpam = value;
+            return this;
+        }
+
+        public Builder musicSpam(MusicSpamConfig value) {
+            musicSpam = value;
+            return this;
+        }
+
         public AudioConfig build() {
             return new AudioConfig(
                     silenceThresholdMs,
@@ -199,7 +247,9 @@ public record AudioConfig(
                     workerQueueCapacity,
                     framePoolCapacity,
                     maxOpusFrameBytes,
-                    micSpam);
+                    micSpam,
+                    soundboardSpam,
+                    musicSpam);
         }
     }
 }

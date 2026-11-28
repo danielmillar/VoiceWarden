@@ -400,4 +400,61 @@ class ModerationEngineTest {
         assertEquals(VoiceAction.WARN, suppressed.action().orElseThrow());
         assertFalse(suppressed.warn());
     }
+
+    @Test
+    void reportOnlyMildNeverRecordsStrikesOrEscalatesLaterTiers() {
+        Map<FlagSeverity, List<VoiceAction>> reportOnlyMild = Map.of(
+                FlagSeverity.MILD, List.of(VoiceAction.REPORT),
+                FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
+                FlagSeverity.SEVERE, List.of(VoiceAction.MUTE));
+        ModerationSettings settings = new ModerationSettings(2, Duration.ofMinutes(10), reportOnlyMild, true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
+
+        for (int i = 0; i < 6; i++) {
+            ModerationDecision mildHit = engine.evaluate(confirmed("m" + i, DetectionPhase.FINAL, mild("damn")), NOW.plusSeconds(i));
+            assertEquals(ModerationDecision.Outcome.ACTED, mildHit.outcome());
+            assertEquals(Optional.of(VoiceAction.REPORT), mildHit.action());
+            assertFalse(mildHit.strikeRecorded());
+            assertEquals(0, mildHit.strikeCount());
+            assertFalse(mildHit.warn());
+            assertFalse(mildHit.mute());
+            assertTrue(mildHit.staffAlert());
+        }
+        assertEquals(0, persistence.countRecentStrikes(PLAYER, NOW.minusSeconds(1)));
+
+        ModerationDecision firstModerate = engine.evaluate(confirmed("mod1", DetectionPhase.FINAL, moderate("cunt")), NOW.plusSeconds(10));
+        assertEquals(Optional.of(VoiceAction.WARN), firstModerate.action());
+        assertTrue(firstModerate.warn());
+        assertFalse(firstModerate.mute());
+        assertTrue(firstModerate.strikeRecorded());
+        assertEquals(1, firstModerate.strikeCount());
+
+        ModerationDecision secondModerate = engine.evaluate(confirmed("mod2", DetectionPhase.FINAL, moderate("cunt")), NOW.plusSeconds(20));
+        assertEquals(Optional.of(VoiceAction.MUTE), secondModerate.action());
+        assertTrue(secondModerate.mute());
+        assertEquals(2, secondModerate.strikeCount());
+    }
+
+    @Test
+    void sameUtteranceEscalatingFromReportOnlyMildToModerateRecordsModerateStrike() {
+        Map<FlagSeverity, List<VoiceAction>> reportOnlyMild = Map.of(
+                FlagSeverity.MILD, List.of(VoiceAction.REPORT),
+                FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
+                FlagSeverity.SEVERE, List.of(VoiceAction.MUTE));
+        ModerationSettings settings = new ModerationSettings(2, Duration.ofMinutes(10), reportOnlyMild, true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
+
+        ModerationDecision live = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, mild("damn")), NOW);
+        assertEquals(Optional.of(VoiceAction.REPORT), live.action());
+        assertFalse(live.strikeRecorded());
+        assertEquals(0, persistence.countRecentStrikes(PLAYER, NOW.minusSeconds(1)));
+
+        ModerationDecision finalPass = engine.evaluate(confirmed("u1", DetectionPhase.FINAL, mild("damn"), moderate("cunt")), NOW.plusSeconds(1));
+        assertEquals(ModerationDecision.Outcome.ACTED, finalPass.outcome());
+        assertEquals(Optional.of(VoiceAction.WARN), finalPass.action());
+        assertTrue(finalPass.warn());
+        assertTrue(finalPass.strikeRecorded());
+        assertEquals(1, finalPass.strikeCount());
+        assertEquals(1, persistence.countRecentStrikes(PLAYER, NOW.minusSeconds(1)));
+    }
 }

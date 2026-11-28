@@ -47,6 +47,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
     private final OfflineRecognizer verifier;
     private final DoubleCheckEvaluator evaluator;
     private final SpeechGate gate;
+    private final AudioTagger tagger;
     private final Map<UUID, LiveSession> sessions = new ConcurrentHashMap<>();
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
     private boolean closed;
@@ -57,13 +58,15 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             OfflineRecognizer offline,
             OfflineRecognizer verifier,
             DoubleCheckEvaluator evaluator,
-            SpeechGate gate) {
+            SpeechGate gate,
+            AudioTagger tagger) {
         this.profile = profile;
         this.online = online;
         this.offline = offline;
         this.verifier = verifier;
         this.evaluator = evaluator;
         this.gate = gate;
+        this.tagger = tagger;
     }
 
     public static SherpaOnnxSpeechEngine create(
@@ -72,7 +75,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             Path verifierDir,
             int threads,
             DoubleCheckEvaluator evaluator) {
-        return create(profile, primaryDir, verifierDir, threads, evaluator, SpeechGate.OPEN);
+        return create(profile, primaryDir, verifierDir, threads, evaluator, SpeechGate.OPEN, AudioTagger.NONE);
     }
 
     public static SherpaOnnxSpeechEngine create(
@@ -82,10 +85,22 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             int threads,
             DoubleCheckEvaluator evaluator,
             SpeechGate gate) {
+        return create(profile, primaryDir, verifierDir, threads, evaluator, gate, AudioTagger.NONE);
+    }
+
+    public static SherpaOnnxSpeechEngine create(
+            EngineProfile profile,
+            Path primaryDir,
+            Path verifierDir,
+            int threads,
+            DoubleCheckEvaluator evaluator,
+            SpeechGate gate,
+            AudioTagger tagger) {
         Objects.requireNonNull(profile, "profile");
         Objects.requireNonNull(primaryDir, "primaryDir");
         Objects.requireNonNull(evaluator, "evaluator");
         Objects.requireNonNull(gate, "gate");
+        Objects.requireNonNull(tagger, "tagger");
         if (threads < 1) {
             throw new IllegalArgumentException("threads must be at least 1, got " + threads);
         }
@@ -115,9 +130,10 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             releaseAll(online, offline, verifier);
             throw e;
         }
-        LOG.info("Speech engine ready: profile {}, primary {}, verifier {}, {} threads, speech gate {}", profile,
-                primary.id(), verifier == null ? "none" : verifierArtifact.id(), threads, gate.describe());
-        return new SherpaOnnxSpeechEngine(profile, online, offline, verifier, evaluator, gate);
+        LOG.info("Speech engine ready: profile {}, primary {}, verifier {}, {} threads, speech gate {}, audio tagger {}",
+                profile, primary.id(), verifier == null ? "none" : verifierArtifact.id(), threads, gate.describe(),
+                tagger.describe());
+        return new SherpaOnnxSpeechEngine(profile, online, offline, verifier, evaluator, gate, tagger);
     }
 
     static OnlineRecognizerConfig onlineConfig(ModelFiles files, String modelType, int threads) {
@@ -178,6 +194,8 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
                             .build());
             case ModelFiles.SileroVad v -> throw new IllegalArgumentException(
                     "A Silero VAD model cannot be used for speech recognition: " + v.model());
+            case ModelFiles.AudioTagging t -> throw new IllegalArgumentException(
+                    "An audio tagging model cannot be used for speech recognition: " + t.model());
         }
         if (!modelType.isEmpty()) {
             model.setModelType(modelType);
@@ -205,6 +223,25 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
     @Override
     public boolean hasDoubleCheckVerifier() {
         return verifier != null;
+    }
+
+    @Override
+    public boolean hasAudioTagger() {
+        return tagger.isActive();
+    }
+
+    @Override
+    public AudioTagger.Output tagAudio(UUID playerId, long utteranceId, short[] pcm16k) {
+        lifecycle.readLock().lock();
+        try {
+            ensureOpen();
+            if (!tagger.isActive() || pcm16k == null || pcm16k.length == 0) {
+                return AudioTagger.Output.EMPTY;
+            }
+            return tagger.tag(SpeechRecognizerEngine.toFloat(pcm16k));
+        } finally {
+            lifecycle.readLock().unlock();
+        }
     }
 
     @Override
@@ -366,6 +403,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             sessions.clear();
             releaseAll(online, offline, verifier);
             gate.close();
+            tagger.close();
             LOG.info("Speech engine released native recognizers");
         } finally {
             lifecycle.writeLock().unlock();

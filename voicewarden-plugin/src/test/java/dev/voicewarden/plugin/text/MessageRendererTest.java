@@ -26,7 +26,7 @@ class MessageRendererTest {
     private static final List<String> ALL_PLACEHOLDERS = List.of(
             "player", "duration", "reason", "staff", "remaining", "words", "severity", "action", "strikes",
             "transcript", "server", "reporter", "minutes", "seconds", "id", "time", "text", "count", "age",
-            "status", "appeal_url", "input", "usage", "kind", "peak", "clipping");
+            "status", "appeal_url", "input", "usage", "kind", "peak", "clipping", "similarity", "confidence", "tag");
 
     private static String plain(Component component) {
         return PlainTextComponentSerializer.plainText().serialize(component);
@@ -142,7 +142,7 @@ class MessageRendererTest {
                 "player", "Steve", "kind", "clipping", "peak", "95%", "clipping", "42%", "duration", "0.8s",
                 "action", "warn", "server", "s1"));
 
-        assertEquals("MIC SPAM! Steve is clipping or too loud. · clipping · warn", plain(rendered));
+        assertEquals("MIC SPAM! Steve · clipping · warn", plain(rendered));
         ClickEvent click = firstClick(rendered);
         assertNotNull(click);
         assertEquals(ClickEvent.Action.SUGGEST_COMMAND, click.action());
@@ -157,7 +157,7 @@ class MessageRendererTest {
     void micSpamWarningUsesABoldLeadInAndAMutedSecondLine() {
         String text = plain(TestMessages.renderer().render(MessageKey.MIC_SPAM_WARNING, Map.of("player", "Steve")));
 
-        assertEquals("\nTOO LOUD! Your microphone is clipping or far too loud.\n   Turn it down or you will be muted in voice chat.\n", text);
+        assertEquals("\nTOO LOUD! Your mic is clipping or too loud.\n   Turn it down or you will be muted.\n", text);
     }
 
     @Test

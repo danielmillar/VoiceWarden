@@ -133,6 +133,19 @@ class ConfigBridgesTest {
         List<String> command = ConfigBridges.engineProcess(config(), DATA, DATA.resolve("engine.jar"),
                 IpcEndpoint.Tcp.ephemeral()).command(Optional.empty());
         assertTrue(command.containsAll(List.of(ConfigBridges.ARG_VAD_THRESHOLD, "0.5")), String.join(" ", command));
+        assertTrue(command.containsAll(List.of(ConfigBridges.ARG_AUDIO_TAGGING_MODEL, "TINY")), String.join(" ", command));
+
+        VoiceWardenConfig mini = config("model: TINY", "model: MINI");
+        assertTrue(ConfigBridges.engineRestartNeeded(config(), mini));
+        assertTrue(ConfigBridges.engineArgs(mini.engine(), mini.audio().musicSpam())
+                .containsAll(List.of(ConfigBridges.ARG_AUDIO_TAGGING_MODEL, "MINI")));
+
+        VoiceWardenConfig taggingOff = config(
+                "  music_spam:\n    enabled: true", "  music_spam:\n    enabled: false",
+                "    sound_effects:\n      enabled: true", "    sound_effects:\n      enabled: false");
+        assertTrue(ConfigBridges.engineRestartNeeded(config(), taggingOff));
+        assertTrue(ConfigBridges.engineArgs(taggingOff.engine(), taggingOff.audio().musicSpam())
+                .contains(ConfigBridges.ARG_NO_AUDIO_TAGGING));
     }
 
     @Test

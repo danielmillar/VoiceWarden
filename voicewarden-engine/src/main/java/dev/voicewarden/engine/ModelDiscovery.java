@@ -47,6 +47,9 @@ final class ModelDiscovery {
                     d.tokens());
             case OFFLINE_MOONSHINE -> discoverMoonshine(d);
             case SILERO_VAD -> new ModelFiles.SileroVad(d.model("Silero VAD", name -> name.contains("vad")));
+            case AUDIO_TAGGING -> new ModelFiles.AudioTagging(
+                    d.model("audio tagging", name -> name.contains("model")),
+                    d.labels());
         };
     }
 
@@ -113,6 +116,13 @@ final class ModelDiscovery {
                     .filter(p -> lower(p).endsWith("tokens.txt"))
                     .min(PREFERENCE)
                     .orElseThrow(() -> missing("tokens.txt"));
+        }
+
+        Path labels() {
+            return files.stream()
+                    .filter(p -> lower(p).endsWith(".csv") && lower(p).contains("label"))
+                    .min(PREFERENCE)
+                    .orElseThrow(() -> missing("class_labels_indices.csv"));
         }
 
         private ModelLayoutException missing(String what) {

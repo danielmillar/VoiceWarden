@@ -20,6 +20,9 @@ public sealed interface ModelFiles {
     record SileroVad(Path model) implements ModelFiles {
     }
 
+    record AudioTagging(Path model, Path labels) implements ModelFiles {
+    }
+
     static boolean isComplete(ModelKind kind, Path dir) {
         return ModelDiscovery.isComplete(kind, dir);
     }

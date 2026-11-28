@@ -73,6 +73,9 @@ class DefaultWordlistTest {
         assertEquals(FlagSeverity.MODERATE, m.match("shut the fuck up").highestSeverity());
         assertEquals(FlagSeverity.MODERATE, m.match("go fuck yourself").highestSeverity());
         assertEquals(FlagSeverity.MODERATE, m.match("you are a cunt").highestSeverity());
+        assertEquals(FlagSeverity.MODERATE, m.match("go watch pornhub").highestSeverity());
+        assertEquals(FlagSeverity.MODERATE, m.match("stop talking about porn").highestSeverity());
+        assertEquals(FlagSeverity.MODERATE, m.match("give me a blowjob").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("you are a retard").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("that is retarded").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("just kill   yourself").highestSeverity());

@@ -122,6 +122,10 @@ public final class EngineClient implements AutoCloseable {
         return send(new IpcMessage.DropUtterance(playerId, utteranceId));
     }
 
+    public boolean sendAudioTagRequest(UUID playerId, long utteranceId, int durationMs, short[] pcm16) {
+        return send(new IpcMessage.AudioTagRequest(playerId, utteranceId, durationMs, pcm16));
+    }
+
     public boolean ping() {
         return send(new IpcMessage.Ping(System.nanoTime()), CONTROL_SEND_TIMEOUT);
     }
@@ -198,6 +202,7 @@ public final class EngineClient implements AutoCloseable {
         try {
             switch (message) {
                 case IpcMessage.TranscriptResult result -> listener.onTranscript(result);
+                case IpcMessage.AudioTagResult result -> listener.onAudioTag(result);
                 case IpcMessage.Pong pong -> handlePong(pong);
                 case IpcMessage.EngineStatusResponse status -> listener.onStatus(status);
                 default -> throw new IpcProtocolException("Engine sent unexpected " + message.type() + " frame");

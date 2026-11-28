@@ -65,6 +65,7 @@ public final class VoiceWardenEngineMain {
     static void load(EngineOptions options, EngineIpcServer server) {
         SpeechRecognizerEngine engine = null;
         SpeechGate gate = SpeechGate.OPEN;
+        AudioTagger tagger = AudioTagger.NONE;
         try {
             VerifiedDownloader http = VerifiedDownloader.createDefault();
             new NativeLibraryLoader(options.modelsDir(), options.autoDownload(), http, NativePlatform.current())
@@ -77,12 +78,15 @@ public final class VoiceWardenEngineMain {
                 verifierDir = models.ensure(profile.verifier().orElseThrow());
             }
             gate = speechGate(options.sileroVad(), models, dir -> SileroVadGate.open(dir, options.sileroVad()));
+            tagger = audioTagger(options.audioTagging(), models,
+                    dir -> SherpaAudioTagger.open(dir, options.audioTagging().model()));
             engine = SherpaOnnxSpeechEngine.create(profile, primaryDir, verifierDir, options.threads(),
-                    new DoubleCheckEvaluator(), gate);
+                    new DoubleCheckEvaluator(), gate, tagger);
             server.attachEngine(engine);
         } catch (ModelUnavailableException | ModelLayoutException e) {
             LOG.error("VoiceWarden engine could not start: {}", e.getMessage());
             gate.close();
+            tagger.close();
             server.failStartup(e);
         } catch (Exception | LinkageError e) {
             LOG.error("VoiceWarden engine could not start: {}", e.getMessage(), e);
@@ -90,6 +94,7 @@ public final class VoiceWardenEngineMain {
                 engine.close();
             } else {
                 gate.close();
+                tagger.close();
             }
             server.failStartup(e);
         }
@@ -124,6 +129,39 @@ public final class VoiceWardenEngineMain {
             LOG.warn("Silero VAD in {} could not be loaded, so every utterance goes to speech recognition: {}", dir,
                     e.toString());
             return SpeechGate.OPEN;
+        }
+    }
+
+    static AudioTagger audioTagger(
+            AudioTaggingSettings settings, ModelDownloader models, Function<Path, AudioTagger> opener) {
+        return audioTagger(settings, settings.model().artifact(), models, opener);
+    }
+
+    static AudioTagger audioTagger(
+            AudioTaggingSettings settings, ModelArtifact artifact, ModelDownloader models, Function<Path, AudioTagger> opener) {
+        if (!settings.enabled()) {
+            LOG.info("Audio tagging is turned off; music and sound-effect detection via CED is disabled");
+            return AudioTagger.NONE;
+        }
+        Path dir;
+        try {
+            dir = models.ensure(artifact);
+        } catch (ModelUnavailableException e) {
+            LOG.warn("Audio tagging model is unavailable, so music/sound-effect tagging is off. {}", e.getMessage());
+            return AudioTagger.NONE;
+        } catch (IOException | RuntimeException e) {
+            LOG.warn("Audio tagging model could not be installed, so music/sound-effect tagging is off: {}",
+                    e.getMessage());
+            return AudioTagger.NONE;
+        }
+        try {
+            AudioTagger tagger = opener.apply(dir);
+            LOG.info("Audio tagger ready: {}", tagger.describe());
+            return tagger;
+        } catch (RuntimeException | LinkageError e) {
+            LOG.warn("Audio tagging model in {} could not be loaded, so music/sound-effect tagging is off: {}", dir,
+                    e.toString());
+            return AudioTagger.NONE;
         }
     }
 }
