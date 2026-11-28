@@ -2,7 +2,7 @@
 [![Available on Modrinth](https://cdn.jsdelivr.net/npm/@intergrav/devins-badges@3/assets/cozy/available/modrinth_vector.svg)](https://modrinth.com/plugin/voicewarden)
 
 [![Hangar downloads](https://img.shields.io/hangar/dt/VoiceWarden?logo=paper&label=Hangar)](https://hangar.papermc.io/danielmillar/VoiceWarden)
-[![Modrinth downloads](https://img.shields.io/modrinth/dt/minelink?logo=modrinth&label=Modrinth)](https://modrinth.com/plugin/VoiceWarden)
+[![Modrinth downloads](https://img.shields.io/modrinth/dt/voicewarden?logo=modrinth&label=Modrinth)](https://modrinth.com/plugin/voicewarden)
 
 # VoiceWarden
 
@@ -12,16 +12,16 @@ Install the plugin, start the server, and VoiceWarden extracts its bundled engin
 
 ## How the pipeline runs
 
-Incoming voice packets are decoded to 16 kHz mono PCM on dedicated worker threads rather than the server tick loop. Before speech recognition touches a frame, a pure-DSP acoustic detector scans the audio for sustained clipping and ear-splitting loudness, catching mic spam and soundboard blasts even when nobody is speaking words.
+Incoming voice packets are decoded to 16 kHz mono PCM on dedicated worker threads rather than the server tick loop. Before speech recognition touches a frame, lightweight pure-Java DSP detectors scan for sustained clipping, ear-splitting bursts, and repeated soundboard clips (via log-spectrogram acoustic fingerprinting), catching mic spam and soundboard replays even at normal volume or when nobody is speaking words.
 
-Utterances that pass the loudness gate cross a local socket into `voicewarden-engine`, a separate low-priority JVM process scheduled at `nice_priority: 10` so speech inference cannot stall gameplay ticks or take down the server. Inside the engine, Silero VAD filters out fan hum, keyboard noise, and mic bumps, sending only utterances that contain human speech to sherpa-onnx.
+Utterances that pass the loudness gate cross a local socket into `voicewarden-engine`, a separate low-priority JVM process scheduled at `nice_priority: 10` so speech inference cannot stall gameplay ticks or take down the server. Inside the engine, Silero VAD filters out fan hum, keyboard noise, and mic bumps, sending only utterances that contain human speech to sherpa-onnx, while a lightweight CED audio-tagging model (`CED-TINY` by default) checks active audio slices for sustained music and disruptive sound effects (air horns, sirens, alarms, static).
 
 The lighter `ENGLISH` profile runs a small streaming model, so it pairs it with a second model, Double Check. Once the streaming recognizer matches a word or rule, VoiceWarden re-checks that exact clip with `whisper-distil-small.en` before warning, muting, or recording a strike. Hits the verifier rejects still alert staff as unconfirmed, leaving innocent players unpunished. The other profiles act on their primary model alone, because a smaller verifier than the primary would reject more real hits than it catches mistakes.
 
 ## Capabilities
 
-- **Wordlists and custom rules:** Matches `config/wordlist.txt` with an Aho-Corasick engine and `config/rules.yml` with budgeted regular expressions across mild, moderate, and severe tiers, escalating through configurable strike windows and a growing mute ladder (`5m` to `6h`, capped at `24h`).
-- **Acoustic mic-spam protection:** Detects sustained clipped or overdriven audio on the 16 kHz stream and escalates `[warn, mute]` over a rolling 5-minute window, posting the captured clip to Discord.
+- **Wordlists and custom rules:** Matches `config/wordlist.txt` with an Aho-Corasick engine and `config/rules.yml` with budgeted regular expressions across mild (report-only by default, without recording strikes), moderate (`[warn, mute]`), and severe (`[mute]`) tiers, escalating through configurable strike windows and a growing mute ladder (`5m` to `6h`, capped at `24h`).
+- **Audio-spam protection:** Detects mic clipping, loud bursts, repeated normal-volume soundboard clips, sustained music, and disruptive AudioSet sound effects (`air horn`, `siren`, `alarm`, `static`, etc.) with unified `[warn, mute]` escalation and Discord clip alerts.
 - **Voice reports with audio clips:** Players run `/reportvoice` to send staff an interactive transcript book (`/viewreport`, `/reportinbox`) and a Discord report card with a playable `.wav` attachment decoded on demand from an ephemeral 45-second rolling Opus buffer.
 - **Multi-speaker conversation context:** Tracks nearby speakers within 48 blocks (and anyone sharing a Simple Voice Chat group) using Folia-safe entity tasks, attaching recent surrounding speech to Discord cards and `/viewreport` books so moderators see what led up to a flag.
 - **Consent and enforcement:** Runs in `NOTICE` mode (notifies players on join and lets them opt out with `/voiceconsent deny`) or `GUI` mode (opens a chest menu on Java and a Floodgate form on Bedrock). Players who deny consent have both voice transmit and receive blocked until they accept, and raising `consent.rules_version` prompts everyone again.
@@ -29,7 +29,7 @@ The lighter `ENGLISH` profile runs a small streaming model, so it pairs it with 
 
 ## Speech profiles
 
-Select a profile under `engine.profile` in `config.yml`. Missing models and `silero_vad.onnx` (~0.6 MB) download automatically when `engine.auto_download` is enabled.
+Select a profile under `engine.profile` in `config.yml`. Missing models, `silero_vad.onnx` (~0.6 MB), and `ced-tiny` audio tagging (~28 MB archive, ~6 MB int8 runtime when `audio.music_spam` is enabled) download automatically when `engine.auto_download` is enabled.
 
 | Profile | Primary model | Verifier (Double Check) | Typical RAM |
 |---|---|---|---|
@@ -58,8 +58,10 @@ VoiceWarden requires Java 21, Paper or Folia 1.21+, and either Simple Voice Chat
 | `/voicewarden history <player>` | `/vw` | Inspect strikes and past mutes | `voicewarden.history` |
 | `/voicewarden mutes` | `/vw` | List active voice mutes | `voicewarden.mutes` |
 | `/voicewarden consent <player> [reset]` | `/vw` | Check or reset a player's consent record | `voicewarden.admin` |
-| `/voicewarden debug <player>` | `/vw` | Stream live transcripts for a player to your chat | `voicewarden.admin` |
+| `/voicewarden debug <player>` | `/vw` | Stream live transcripts and audio tags for a player | `voicewarden.admin` |
 | `/voicewarden discordtest [all\|flag\|mute]` | `/vw` | Send test cards to configured webhooks | `voicewarden.admin` |
+| `/voicewarden test [webhook]` | `/vw` | Run a subsystem self-test | `voicewarden.admin` |
+| `/voicewarden updatecheck` | `/vw` | Check for a newer VoiceWarden release | `voicewarden.admin` |
 | `/voiceconsent [accept\|deny]` | `/vconsent` | Review or update personal voice consent | Everyone |
 | `/reportvoice [player] [minutes]` | `/rvoice` | Report a player's recent speech and audio clip | `voicewarden.report` (default true) |
 | `/reportinbox [review <id>]` | `/rinbox`, `/vreports` | Browse open reports and mark them reviewed | `voicewarden.report.review` |
@@ -76,7 +78,7 @@ Build the shaded plugin JAR (which bundles `voicewarden-engine` inside `META-INF
 ./gradlew :voicewarden-plugin:shadowJar
 ```
 
-The built plugin lands at `voicewarden-plugin/build/libs/VoiceWarden-1.0.0.jar`.
+The built plugin lands at `voicewarden-plugin/build/libs/VoiceWarden-1.1.0.jar`.
 
 ## Repository layout
 

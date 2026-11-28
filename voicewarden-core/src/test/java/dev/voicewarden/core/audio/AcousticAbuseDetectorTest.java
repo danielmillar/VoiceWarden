@@ -91,14 +91,48 @@ class AcousticAbuseDetectorTest {
         events.addAll(feed(detector, quietNoise(1_000)));
         events.addAll(feed(detector, clippedSine(60, 80_000)));
         events.addAll(feed(detector, quietNoise(1_000)));
-        events.addAll(feed(detector, clippedSine(300, 80_000)));
+        events.addAll(feed(detector, clippedSine(180, 80_000)));
         events.addAll(feed(detector, quietNoise(1_000)));
         events.addAll(feed(detector, clippedSine(500, 80_000)));
-        events.addAll(feed(detector, quietNoise(200)));
+        events.addAll(feed(detector, quietNoise(1_000)));
         events.addAll(feed(detector, clippedSine(500, 80_000)));
         events.addAll(feed(detector, quietNoise(1_000)));
 
-        assertTrue(events.isEmpty(), "pops and bursts shorter than min_duration_ms are not mic spam: " + events);
+        assertTrue(events.isEmpty(), "isolated pops and fewer than burst_count bursts are not mic spam: " + events);
+    }
+
+    @Test
+    void repeatedShortClippedBurstsTriggerBurstSpamAcrossSpeakingStops() {
+        AcousticAbuseDetector detector = new AcousticAbuseDetector(PLAYER, config(15));
+
+        List<AcousticAbuseEvent> events = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            events.addAll(feed(detector, clippedSine(400, 85_000)));
+            detector.onSpeakingStopped(nowMs).ifPresent(events::add);
+            nowMs += 600;
+        }
+
+        assertEquals(1, events.size(), events.toString());
+        AcousticAbuseEvent event = events.getFirst();
+        assertEquals(AcousticAbuseEvent.Kind.BURST_SPAM, event.kind());
+        assertEquals(3, event.hitCount());
+        assertTrue(event.durationMs() >= 1_100, "durationMs " + event.durationMs());
+    }
+
+    @Test
+    void sustainedHarshHighFrequencyStaticTriggersLoudness() {
+        AcousticAbuseDetector detector = new AcousticAbuseDetector(PLAYER, config(15));
+        short[] harshStatic = new short[3_000 * AudioFormat.SAMPLES_PER_MS_16K];
+        long seed = 42;
+        for (int i = 0; i < harshStatic.length; i++) {
+            seed = seed * 6_364_136_223_846_793_005L + 1_442_695_040_888_963_407L;
+            double uniform = ((seed >>> 33) / (double) Integer.MAX_VALUE) * 2.0 - 1.0;
+            harshStatic[i] = (short) Math.round(uniform * 21_500);
+        }
+
+        List<AcousticAbuseEvent> events = feed(detector, harshStatic);
+        assertEquals(1, events.size(), events.toString());
+        assertEquals(AcousticAbuseEvent.Kind.LOUDNESS, events.getFirst().kind());
     }
 
     @Test

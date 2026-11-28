@@ -48,4 +48,9 @@ public record ModerationSettings(
         int step = Math.min(Math.max(0, strikes) / flagThreshold, ladder.size() - 1);
         return Optional.of(ladder.get(step));
     }
+
+    public boolean isReportOnly(FlagSeverity severity) {
+        List<VoiceAction> ladder = escalation.get(severity);
+        return !ladder.isEmpty() && ladder.stream().allMatch(action -> action == VoiceAction.REPORT);
+    }
 }

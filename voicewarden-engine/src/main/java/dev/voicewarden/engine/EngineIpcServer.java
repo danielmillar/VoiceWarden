@@ -68,12 +68,12 @@ public final class EngineIpcServer implements AutoCloseable {
         if (engine != null) {
             throw new IllegalStateException("An engine is already attached");
         }
-        scheduler = FairTranscriptionScheduler.startWithSessions(recognizer, this::publish, workers, maxQueuedPerLane);
+        scheduler = FairTranscriptionScheduler.startWithSessions(recognizer, this::publish, this::publishTag, workers, maxQueuedPerLane);
         engine = recognizer;
         long periodMs = Math.max(1_000, idleStreamTimeout.toMillis() / 2);
         janitor.scheduleWithFixedDelay(this::evictIdleStreams, periodMs, periodMs, TimeUnit.MILLISECONDS);
-        LOG.info("Engine is ready (profile {}, streaming {}, Double Check {})", profileName,
-                recognizer.supportsStreaming(), recognizer.hasDoubleCheckVerifier());
+        LOG.info("Engine is ready (profile {}, streaming {}, Double Check {}, audio tagger {})", profileName,
+                recognizer.supportsStreaming(), recognizer.hasDoubleCheckVerifier(), recognizer.hasAudioTagger());
         return true;
     }
 
@@ -193,6 +193,7 @@ public final class EngineIpcServer implements AutoCloseable {
             case IpcMessage.AudioLiveChunk chunk -> accepted(active != null && active.submitLive(chunk, sessionId));
             case IpcMessage.AudioFinal audio -> accepted(active != null && active.submitFinal(audio, sessionId));
             case IpcMessage.VerifyRequest verify -> accepted(active != null && active.submitVerify(verify, sessionId));
+            case IpcMessage.AudioTagRequest tag -> accepted(active != null && active.submitTag(tag, sessionId));
             case IpcMessage.DropUtterance drop -> {
                 if (active != null) {
                     active.dropUtterance(drop.playerId(), drop.utteranceId());
@@ -219,6 +220,13 @@ public final class EngineIpcServer implements AutoCloseable {
     }
 
     private void publish(long sessionId, IpcMessage.TranscriptResult result) {
+        ActiveConnection active = current.get();
+        if (active != null && active.sessionId() == sessionId) {
+            reply(active.connection(), result);
+        }
+    }
+
+    private void publishTag(long sessionId, IpcMessage.AudioTagResult result) {
         ActiveConnection active = current.get();
         if (active != null && active.sessionId() == sessionId) {
             reply(active.connection(), result);

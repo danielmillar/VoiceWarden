@@ -71,7 +71,7 @@ import org.mockito.ArgumentCaptor;
 class VoiceModerationPipelineTest {
 
     private static final Instant START = Instant.parse("2026-11-24T12:00:00Z");
-    private static final String WORDLIST = "[EN-MUTE]\nzorblax\nblorpa\nblorper\n[EN-PROFANITY]\nfrell\n";
+    private static final String WORDLIST = "[EN-MUTE]\nzorblax\nblorpa\nblorper\n[EN-MODERATE]\nsnarfle\n[EN-PROFANITY]\nfrell\n";
     private static final long UTTERANCE = 7L;
 
     private final MutableClock clock = new MutableClock(START);
@@ -455,7 +455,7 @@ class VoiceModerationPipelineTest {
     }
 
     @Test
-    void mildWordWarnsThePlayer() {
+    void mildWordReportsOnlyByDefault() {
         build(config(false));
         speak();
         pipeline.onTranscript(live(speakerId, "oh frell"));
@@ -463,13 +463,119 @@ class VoiceModerationPipelineTest {
                 "frell again", "en", 100));
         pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 9L, false, true, false, ConfirmationState.UNCHECKED,
                 "frell thrice", "en", 100));
-
-        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("Keep voice chat respectful") && !line.contains("frell")));
-        assertFalse(mutes.isMuted(speakerId));
-
         pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 10L, false, true, false, ConfirmationState.UNCHECKED,
                 "frell four", "en", 100));
+
+        List<String> staffLines = said(staff);
+        assertTrue(staffLines.stream().anyMatch(line -> line.equals("FLAG Speaker · frell · report")), staffLines.toString());
+        assertTrue(staffLines.stream().noneMatch(line -> line.contains("\n")), "report-only alerts must be single-line without buffer newlines");
+        verify(speaker, never()).sendMessage(any(Component.class));
+        assertFalse(mutes.isMuted(speakerId));
+        assertEquals(0, strikes.countRecentStrikes(speakerId, START.minusSeconds(1)));
+        assertTrue(eventsOf(VoiceStrikeEvent.class).isEmpty());
+        verify(discord, never()).sendFlag(any());
+
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 11L, false, true, false, ConfirmationState.UNCHECKED,
+                "snarfle", "en", 100));
+        assertFalse(mutes.isMuted(speakerId), "prior report-only mild hits must not push first moderate hit straight to mute");
+        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("WARNING!")));
+        assertEquals(1, strikes.countRecentStrikes(speakerId, START.minusSeconds(1)));
+        verify(discord, times(1)).sendFlag(any());
+    }
+
+    @Test
+    void mildWordPostsToDiscordWhenNotifyReportOnlyIsEnabled() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
+                .replace("    enabled: true\n    # Hits the verifier", "    enabled: false\n    # Hits the verifier")
+                .replace("  notify_report_only: false", "  notify_report_only: true");
+        build(ConfigLoader.loadConfig(yaml).value());
+        speak();
+        pipeline.onTranscript(live(speakerId, "oh frell"));
+
+        verify(discord, times(1)).sendFlag(any());
+    }
+
+    @Test
+    void soundboardMusicAndSoundEffectAbuseWarnThenMuteWithDistinctReasons() {
+        build(config(false));
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.89, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("SOUNDBOARD!")));
+        assertFalse(mutes.isMuted(speakerId));
+
+        clock.advance(Duration.ofSeconds(20));
+        pipeline.onAcousticAbuse(soundboard);
         assertTrue(mutes.isMuted(speakerId));
+        assertEquals(VoiceModerationPipeline.SOUNDBOARD_MUTE_REASON, mutes.getActiveMute(speakerId).orElseThrow().reason());
+
+        mutes.unmutePlayer(speakerId, "staff");
+        IpcMessage.AudioTagResult musicSlice = new IpcMessage.AudioTagResult(
+                speakerId, UTTERANCE, 5_000, 0.88f, 0.07f, List.of(new IpcMessage.AudioTag("Music", 0.88f)), 25);
+        pipeline.onAudioTag(musicSlice);
+        clock.advance(Duration.ofSeconds(5));
+        pipeline.onAudioTag(musicSlice);
+        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("NO MUSIC")));
+        assertFalse(mutes.isMuted(speakerId));
+
+        clock.advance(Duration.ofSeconds(25));
+        pipeline.onAudioTag(musicSlice);
+        clock.advance(Duration.ofSeconds(5));
+        pipeline.onAudioTag(musicSlice);
+        assertTrue(mutes.isMuted(speakerId));
+        assertEquals(VoiceModerationPipeline.MUSIC_MUTE_REASON, mutes.getActiveMute(speakerId).orElseThrow().reason());
+
+        mutes.unmutePlayer(speakerId, "staff");
+        IpcMessage.AudioTagResult sfx = new IpcMessage.AudioTagResult(
+                speakerId, UTTERANCE, 1_000, 0.05f, 0.03f, List.of(new IpcMessage.AudioTag("Air horn, truck horn", 0.85f)), 18);
+        pipeline.onAudioTag(sfx);
+        clock.advance(Duration.ofSeconds(3));
+        pipeline.onAudioTag(sfx);
+        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("AUDIO SPAM")));
+        assertFalse(mutes.isMuted(speakerId));
+
+        clock.advance(Duration.ofSeconds(20));
+        pipeline.onAudioTag(sfx);
+        clock.advance(Duration.ofSeconds(3));
+        pipeline.onAudioTag(sfx);
+        assertTrue(mutes.isMuted(speakerId));
+        assertEquals(VoiceModerationPipeline.SOUND_EFFECT_MUTE_REASON, mutes.getActiveMute(speakerId).orElseThrow().reason());
+    }
+
+    @Test
+    void warningInOneAudioCategoryEscalatesToMuteInAnotherAfterGracePeriod() {
+        build(config(false));
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId));
+
+        pipeline.onAcousticAbuse(new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.CLIPPING, 31_000, 0.4, 800, pcm));
+        assertFalse(mutes.isMuted(speakerId), "same-second overlap during warn grace period must not instant-mute");
+
+        clock.advance(Duration.ofSeconds(6));
+        IpcMessage.AudioTagResult musicSlice = new IpcMessage.AudioTagResult(
+                speakerId, UTTERANCE, 5_000, 0.88f, 0.07f, List.of(new IpcMessage.AudioTag("Music", 0.88f)), 25);
+        pipeline.onAudioTag(musicSlice);
+        clock.advance(Duration.ofSeconds(5));
+        pipeline.onAudioTag(musicSlice);
+        assertTrue(mutes.isMuted(speakerId), "second audio spam hit across categories must mute as warned");
+        assertEquals(VoiceModerationPipeline.MUSIC_MUTE_REASON, mutes.getActiveMute(speakerId).orElseThrow().reason());
+    }
+
+    @Test
+    void pardonResetsAudioSpamEscalation() {
+        build(config(false));
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId));
+
+        pipeline.pardon(speakerId);
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId), "pardoned player should receive a warning again rather than muting");
     }
 
     @Test
@@ -705,9 +811,9 @@ class VoiceModerationPipelineTest {
         pipeline.onAcousticAbuse(earrape());
 
         assertFalse(mutes.isMuted(speakerId));
-        assertTrue(said(staff).stream().anyMatch(line -> line.equals("MIC SPAM! Speaker is clipping or too loud. · clipping · warn")),
+        assertTrue(said(staff).stream().anyMatch(line -> line.equals("MIC SPAM! Speaker · clipping · warn")),
                 said(staff).toString());
-        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("TOO LOUD!") && line.contains("microphone")),
+        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("TOO LOUD!") && line.contains("clipping")),
                 said(speaker).toString());
         ArgumentCaptor<MicSpamWebhookPayload> payload = ArgumentCaptor.forClass(MicSpamWebhookPayload.class);
         verify(discord).sendMicSpam(payload.capture());

@@ -2,6 +2,7 @@ package dev.voicewarden.core.ipc;
 
 import dev.voicewarden.api.ConfirmationState;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -164,6 +165,63 @@ public sealed interface IpcMessage {
         @Override
         public IpcMessageType type() {
             return IpcMessageType.DROP_UTTERANCE;
+        }
+    }
+
+    record AudioTag(String name, float score) {
+        public AudioTag {
+            Objects.requireNonNull(name, "name");
+        }
+    }
+
+    record AudioTagRequest(UUID playerId, long utteranceId, int durationMs, short[] pcm16) implements IpcMessage {
+        public AudioTagRequest {
+            Objects.requireNonNull(playerId, "playerId");
+            Objects.requireNonNull(pcm16, "pcm16");
+        }
+
+        @Override
+        public IpcMessageType type() {
+            return IpcMessageType.AUDIO_TAG_REQUEST;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof AudioTagRequest other
+                    && playerId.equals(other.playerId)
+                    && utteranceId == other.utteranceId
+                    && durationMs == other.durationMs
+                    && Arrays.equals(pcm16, other.pcm16);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(playerId, utteranceId, durationMs, Arrays.hashCode(pcm16));
+        }
+
+        @Override
+        public String toString() {
+            return "AudioTagRequest[playerId=" + playerId + ", utteranceId=" + utteranceId
+                    + ", durationMs=" + durationMs + ", samples=" + pcm16.length + "]";
+        }
+    }
+
+    record AudioTagResult(
+            UUID playerId,
+            long utteranceId,
+            int durationMs,
+            float musicScore,
+            float speechScore,
+            List<AudioTag> topTags,
+            int latencyMs) implements IpcMessage {
+        public AudioTagResult {
+            Objects.requireNonNull(playerId, "playerId");
+            topTags = topTags == null ? List.of() : List.copyOf(topTags);
+        }
+
+        @Override
+        public IpcMessageType type() {
+            return IpcMessageType.AUDIO_TAG_RESULT;
         }
     }
 

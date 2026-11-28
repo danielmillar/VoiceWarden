@@ -341,7 +341,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             if (!previous.serverId().equals(next.serverId())) {
                 notes.add("server_id changed. Restart the server so mutes and reports use the new id.");
             }
-            if (ConfigBridges.engineRestartNeeded(previous.engine(), next.engine()) || supervisor == null) {
+            if (ConfigBridges.engineRestartNeeded(previous, next) || supervisor == null) {
                 notes.add("Restarting the speech engine with the new settings.");
                 long gen = engineGeneration.incrementAndGet();
                 scheduler.runAsync(() -> startEngine(next, false, gen));
@@ -489,6 +489,13 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             public void onTranscript(IpcMessage.TranscriptResult result) {
                 if (!shuttingDown && engineGeneration.get() == generation) {
                     pipeline.onTranscript(result);
+                }
+            }
+
+            @Override
+            public void onAudioTag(IpcMessage.AudioTagResult result) {
+                if (!shuttingDown && engineGeneration.get() == generation) {
+                    pipeline.onAudioTag(result);
                 }
             }
 

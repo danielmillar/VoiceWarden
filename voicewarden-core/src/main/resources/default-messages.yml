@@ -6,7 +6,7 @@
 # New messages are added here automatically on upgrade. Your edits are kept.
 
 # Schema version of this file. VoiceWarden manages it. Do not edit.
-config-version: 2
+config-version: 3
 
 # Colour palette available in every message as tags. Values are hex (#RRGGBB) or named colours.
 # Change these to re-theme the whole plugin.
@@ -39,7 +39,19 @@ warn_message: "<newline><warning><b>WARNING!</b></warning> <body>Keep voice chat
 
 # Sent to a player when audio.mic_spam catches sustained clipped or ear-splitting audio and the action is WARN.
 mic_spam:
-  warning: "<newline><warning><b>TOO LOUD!</b></warning> <body>Your microphone is clipping or far too loud.<newline>   <muted>Turn it down or you will be muted in voice chat.<newline>"
+  warning: "<newline><warning><b>TOO LOUD!</b></warning> <body>Your mic is clipping or too loud.<newline>   <muted>Turn it down or you will be muted.<newline>"
+
+# Sent to a player when audio.soundboard_spam catches repeated soundboard clips and the action is WARN.
+soundboard_spam:
+  warning: "<newline><warning><b>SOUNDBOARD!</b></warning> <body>Stop spamming soundboard clips.<newline>   <muted>Do it again and you will be muted.<newline>"
+
+# Sent to a player when audio.music_spam catches sustained music over voice chat and the action is WARN.
+music_spam:
+  warning: "<newline><warning><b>NO MUSIC!</b></warning> <body>Do not play music in voice chat.<newline>   <muted>Turn it off or you will be muted.<newline>"
+
+# Sent to a player when audio.music_spam.sound_effects catches disruptive sound effects and the action is WARN.
+sound_effect_spam:
+  warning: "<newline><warning><b>AUDIO SPAM!</b></warning> <body>Stop spamming sound effects.<newline>   <muted>Do it again and you will be muted.<newline>"
 
 # Shown after a mute when moderation.appeal_url is set. <appeal_url>: the link.
 appeal_message: "<primary><b>APPEAL</b></primary> <body>Think this was a mistake?<newline>   <click:open_url:'<appeal_url>'><hover:show_text:'<body>Open the appeal page.'><primary>▸ ᴀᴘᴘᴇᴀʟ</primary></hover></click>"
@@ -100,11 +112,19 @@ mute:
 # <player>, <words>, <severity>, <action>, <strikes>, <transcript>, <server>.
 alerts:
   flagged: "<newline><hover:show_text:'<warning><b>Voice flag</b></warning>\n<muted>Severity: <body><severity></body>\nStrikes: <body><strikes></body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>FLAGGED!</b></warning> <accent><player></accent> <dim>·</dim> <muted><severity></muted> <dim>·</dim> <muted>strike #<strikes></muted> <dim>·</dim> <warning><action></warning><newline>   <body>\"<transcript>\"</body> <dim>—</dim> <warning><u><words></u></warning></click></hover><newline>"
+  # Compact single-line alert used when a flag's action is report-only (such as mild profanity).
+  flagged_report: "<hover:show_text:'<muted><b>Voice report</b></muted>\n<muted>Severity: <body><severity></body>\nTranscript: <body>\"<transcript>\"</body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><muted><b>FLAG</b></muted> <accent><player></accent> <dim>·</dim> <warning><words></warning> <dim>·</dim> <muted><action></muted></click></hover>"
   flagged_unconfirmed: "<newline><hover:show_text:'<muted><b>Unconfirmed flag</b></muted>\n<muted>Severity: <body><severity></body></muted>\n\n<body>No action was taken.'><muted><b>FLAGGED?</b></muted> <accent><player></accent> <dim>·</dim> <muted>unconfirmed, no action</muted><newline>   <muted>\"<transcript>\"</muted> <dim>—</dim> <warning><words></warning></hover><newline>"
   muted: "<muted><b>STAFF</b></muted> <error><b>MUTED</b></error> <accent><player></accent> <body>for <accent><duration></accent>.</body>"
-  # Mic spam caught by audio.mic_spam. <kind>: clipping or loudness, <peak> and <clipping>: percentages,
+  # Mic spam caught by audio.mic_spam. <kind>: clipping, loudness or burst spam, <peak> and <clipping>: percentages,
   # <duration>: how long it lasted, <action>: report, warn or mute.
-  mic_spam: "<hover:show_text:'<primary><b>Mic spam</b></primary>\n<muted>Kind: <body><kind></body>\nPeak loudness: <body><peak></body>\nClipped samples: <body><clipping></body>\nLasted: <body><duration></body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>MIC SPAM!</b></warning> <accent><player></accent> <body>is clipping or too loud.</body> <dim>·</dim> <muted><kind></muted> <dim>·</dim> <warning><action></warning></click></hover>"
+  mic_spam: "<hover:show_text:'<primary><b>Mic spam</b></primary>\n<muted>Kind: <body><kind></body>\nPeak loudness: <body><peak></body>\nClipped samples: <body><clipping></body>\nLasted: <body><duration></body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>MIC SPAM!</b></warning> <accent><player></accent> <dim>·</dim> <muted><kind></muted> <dim>·</dim> <warning><action></warning></click></hover>"
+  # Repeated soundboard clips caught by audio.soundboard_spam. <count>, <similarity>, <duration>, <action>.
+  soundboard_spam: "<hover:show_text:'<primary><b>Soundboard spam</b></primary>\n<muted>Repeats: <body><count>x</body>\nSimilarity: <body><similarity></body>\nClip length: <body><duration></body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>SOUNDBOARD!</b></warning> <accent><player></accent> <dim>·</dim> <muted><count>x (<similarity>)</muted> <dim>·</dim> <warning><action></warning></click></hover>"
+  # Sustained music caught by audio.music_spam. <confidence>, <duration>, <action>.
+  music_spam: "<hover:show_text:'<primary><b>Music spam</b></primary>\n<muted>Confidence: <body><confidence></body>\nDuration: <body><duration></body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>MUSIC!</b></warning> <accent><player></accent> <dim>·</dim> <muted><duration> (<confidence>)</muted> <dim>·</dim> <warning><action></warning></click></hover>"
+  # Disruptive sound effects caught by audio.music_spam.sound_effects. <tag>, <confidence>, <count>, <action>.
+  sound_effect_spam: "<hover:show_text:'<primary><b>Sound effect spam</b></primary>\n<muted>Sound: <body><tag></body>\nConfidence: <body><confidence></body>\nHits: <body><count>x</body>\nAction: <body><action></body></muted>\n\n<body>Click to prepare a voice mute.'><click:suggest_command:'/vw vcmute <player> '><warning><b>AUDIO SPAM!</b></warning> <accent><player></accent> <dim>·</dim> <muted><tag> (<confidence>)</muted> <dim>·</dim> <warning><action></warning></click></hover>"
 
 # Voice reports. <reporter>, <player>, <minutes>, <seconds>, <id>.
 report:

@@ -3,6 +3,9 @@ package dev.voicewarden.core.ipc;
 import dev.voicewarden.api.ConfirmationState;
 import dev.voicewarden.core.ipc.IpcMessage.AudioFinal;
 import dev.voicewarden.core.ipc.IpcMessage.AudioLiveChunk;
+import dev.voicewarden.core.ipc.IpcMessage.AudioTag;
+import dev.voicewarden.core.ipc.IpcMessage.AudioTagRequest;
+import dev.voicewarden.core.ipc.IpcMessage.AudioTagResult;
 import dev.voicewarden.core.ipc.IpcMessage.AuthFail;
 import dev.voicewarden.core.ipc.IpcMessage.AuthOk;
 import dev.voicewarden.core.ipc.IpcMessage.AuthRequest;
@@ -26,6 +29,8 @@ import java.nio.channels.WritableByteChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 public final class IpcFrameCodec {
@@ -142,6 +147,13 @@ public final class IpcFrameCodec {
             case AuthFail m -> new byte[][] {utf8(m.reason())};
             case VerifyRequest m -> new byte[][] {utf8(m.primaryTranscript())};
             case TranscriptResult m -> new byte[][] {utf8(m.text()), utf8(m.language())};
+            case AudioTagResult m -> {
+                byte[][] encoded = new byte[m.topTags().size()][];
+                for (int i = 0; i < encoded.length; i++) {
+                    encoded[i] = utf8(m.topTags().get(i).name());
+                }
+                yield encoded;
+            }
             case EngineStatusResponse m -> new byte[][] {utf8(m.profile())};
             default -> new byte[0][];
         };
@@ -162,7 +174,10 @@ public final class IpcFrameCodec {
             case AudioFinal m -> UUID_BYTES + Long.BYTES + 1 + Integer.BYTES + 2L * m.pcm16().length;
             case VerifyRequest m -> UUID_BYTES + Long.BYTES + Integer.BYTES + 2L * m.pcm16().length;
             case DropUtterance m -> UUID_BYTES + Long.BYTES;
+            case AudioTagRequest m -> UUID_BYTES + Long.BYTES + Integer.BYTES + Integer.BYTES + 2L * m.pcm16().length;
             case TranscriptResult m -> UUID_BYTES + Long.BYTES + 1 + 1 + Integer.BYTES;
+            case AudioTagResult m -> UUID_BYTES + Long.BYTES + Integer.BYTES + Float.BYTES + Float.BYTES
+                    + Integer.BYTES + (long) m.topTags().size() * Float.BYTES + Integer.BYTES;
             case EngineStatusRequest m -> 0;
             case EngineStatusResponse m -> 5L * Long.BYTES + Integer.BYTES + 1;
             case Shutdown m -> 0;
@@ -203,6 +218,12 @@ public final class IpcFrameCodec {
                 putUuid(buf, m.playerId());
                 buf.putLong(m.utteranceId());
             }
+            case AudioTagRequest m -> {
+                putUuid(buf, m.playerId());
+                buf.putLong(m.utteranceId());
+                buf.putInt(m.durationMs());
+                putPcm(buf, m.pcm16());
+            }
             case TranscriptResult m -> {
                 putUuid(buf, m.playerId());
                 buf.putLong(m.utteranceId());
@@ -213,6 +234,19 @@ public final class IpcFrameCodec {
                 buf.put(encodeConfirmation(m.confirmationState()));
                 putString(buf, strings[0]);
                 putString(buf, strings[1]);
+                buf.putInt(m.latencyMs());
+            }
+            case AudioTagResult m -> {
+                putUuid(buf, m.playerId());
+                buf.putLong(m.utteranceId());
+                buf.putInt(m.durationMs());
+                buf.putFloat(m.musicScore());
+                buf.putFloat(m.speechScore());
+                buf.putInt(m.topTags().size());
+                for (int i = 0; i < m.topTags().size(); i++) {
+                    putString(buf, strings[i]);
+                    buf.putFloat(m.topTags().get(i).score());
+                }
                 buf.putInt(m.latencyMs());
             }
             case EngineStatusRequest m -> {
@@ -262,6 +296,7 @@ public final class IpcFrameCodec {
             }
             case VERIFY_REQUEST -> new VerifyRequest(getUuid(buf), buf.getLong(), getString(buf), getPcm(buf));
             case DROP_UTTERANCE -> new DropUtterance(getUuid(buf), buf.getLong());
+            case AUDIO_TAG_REQUEST -> new AudioTagRequest(getUuid(buf), buf.getLong(), buf.getInt(), getPcm(buf));
             case TRANSCRIPT_RESULT -> {
                 UUID playerId = getUuid(buf);
                 long utteranceId = buf.getLong();
@@ -277,6 +312,22 @@ public final class IpcFrameCodec {
                         getString(buf),
                         getString(buf),
                         buf.getInt());
+            }
+            case AUDIO_TAG_RESULT -> {
+                UUID playerId = getUuid(buf);
+                long utteranceId = buf.getLong();
+                int durationMs = buf.getInt();
+                float musicScore = buf.getFloat();
+                float speechScore = buf.getFloat();
+                int tagCount = buf.getInt();
+                if (tagCount < 0 || tagCount > 64) {
+                    throw new IpcProtocolException("Audio tag count " + tagCount + " is outside 0..64");
+                }
+                List<AudioTag> tags = new ArrayList<>(tagCount);
+                for (int i = 0; i < tagCount; i++) {
+                    tags.add(new AudioTag(getString(buf), buf.getFloat()));
+                }
+                yield new AudioTagResult(playerId, utteranceId, durationMs, musicScore, speechScore, tags, buf.getInt());
             }
             case ENGINE_STATUS_REQ -> new EngineStatusRequest();
             case ENGINE_STATUS_RESP -> new EngineStatusResponse(

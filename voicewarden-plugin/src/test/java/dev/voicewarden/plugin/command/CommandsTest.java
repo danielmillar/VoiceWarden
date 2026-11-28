@@ -96,7 +96,8 @@ class CommandsTest {
         lenient().when(discord.sendTest(any())).thenAnswer(call -> CompletableFuture.completedFuture(WebhookResult.combined("test",
                 List.of(WebhookResult.sent(WebhookKind.FLAG, 204, 1), WebhookResult.skipped(WebhookKind.MUTE, "mute webhook is disabled")))));
         lenient().when(pipeline.status()).thenReturn(new VoiceModerationPipeline.Status(true, "ENGLISH", "1.0", 12.5, true,
-                1, 2, 0, 10, 3, 1, 1, 0));
+                1, 2, 0, 10, 3, 1, 1, 0,
+                new VoiceModerationPipeline.AudioGuardStatus(true, true, true, true, "CED-TINY", 31, 4)));
         StrikeCountCache strikes = new StrikeCountCache((id, since) -> storage.countActiveStrikes(id, since, true), Runnable::run,
                 clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
         mutes = new NativeMuteService(config.mutes(), storage, scheduler, players, TestMessages.renderer(), event -> { }, MuteMirror.NONE,
@@ -282,6 +283,7 @@ class CommandsTest {
 
         assertFalse(mutes.isMuted(target.getUniqueId()));
         assertEquals(0, storage.countActiveStrikes(target.getUniqueId(), START.minusSeconds(60), true));
+        verify(pipeline).pardon(target.getUniqueId());
         assertTrue(said(admin).stream().anyMatch(line -> line.contains("Pardoned Target")));
         verify(discord).sendMute(any());
     }
@@ -333,6 +335,7 @@ class CommandsTest {
         run(console, "test", "webhook");
         List<String> lines = said(console);
         assertTrue(lines.contains(" ✔ Speech engine: connected, profile ENGLISH, version 1.0, 12.5 ms latency"));
+        assertTrue(lines.contains(" ✔ Audio guard: mic spam, soundboard, music, sound effects (31 tags) via CED-TINY, 4 slices tagged"));
         assertTrue(lines.stream().anyMatch(line -> line.startsWith(" ✔ Audio pipeline:")));
         assertTrue(lines.contains(" ✔ Storage: SQLITE connected"));
         assertTrue(lines.contains(" ✘ Voice chat: no Simple Voice Chat or PlasmoVoice hook is active"));

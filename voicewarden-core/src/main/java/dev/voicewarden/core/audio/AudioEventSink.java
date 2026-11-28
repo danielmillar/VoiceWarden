@@ -8,4 +8,7 @@ public interface AudioEventSink {
 
     default void onAcousticAbuse(AcousticAbuseEvent event) {
     }
+
+    default void onAudioTagSlice(AudioTagSlice slice) {
+    }
 }

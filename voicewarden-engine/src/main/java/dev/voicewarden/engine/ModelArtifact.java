@@ -16,6 +16,8 @@ public record ModelArtifact(
         Packaging packaging) {
 
     public static final String RELEASE_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/";
+    public static final String AUDIO_TAGGING_RELEASE_BASE =
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/";
 
     public enum Packaging {
         TAR_BZ2,
@@ -53,6 +55,12 @@ public record ModelArtifact(
     public static ModelArtifact sherpaReleaseFile(String id, String fileName, String sha256, ModelKind kind) {
         return new ModelArtifact(id, fileName, URI.create(RELEASE_BASE + fileName), sha256, kind, "",
                 Packaging.SINGLE_FILE);
+    }
+
+    public static ModelArtifact sherpaAudioTaggingRelease(String id, String sha256) {
+        String archive = id + ".tar.bz2";
+        return new ModelArtifact(id, archive, URI.create(AUDIO_TAGGING_RELEASE_BASE + archive), sha256,
+                ModelKind.AUDIO_TAGGING, "", Packaging.TAR_BZ2);
     }
 
     public Optional<String> pinnedSha256() {

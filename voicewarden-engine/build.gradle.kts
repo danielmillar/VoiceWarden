@@ -65,6 +65,7 @@ dependencies {
     testRuntimeOnly("com.k2fsa.sherpa.onnx:${currentSherpaNativeArtifact()}:$sherpaVersion@jar")
     vadTestAssets("com.k2fsa.sherpa.onnx.models:silero_vad:asr-models@onnx")
     vadTestAssets("com.k2fsa.sherpa.onnx.models:Obama:asr-models@wav")
+    vadTestAssets("com.k2fsa.sherpa.onnx.models:sherpa-onnx-ced-tiny-audio-tagging-2024-04-19:audio-tagging-models@tar.bz2")
 }
 
 tasks.test {
@@ -74,6 +75,7 @@ tasks.test {
         listOf(
             "-Dvoicewarden.test.sileroVad=${files.single { it.name.startsWith("silero_vad") }.absolutePath}",
             "-Dvoicewarden.test.speechWav=${files.single { it.name.startsWith("Obama") }.absolutePath}",
+            "-Dvoicewarden.test.cedTiny=${files.single { it.name.startsWith("sherpa-onnx-ced-tiny") }.absolutePath}",
         )
     })
 }

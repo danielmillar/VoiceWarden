@@ -4,6 +4,8 @@ import dev.voicewarden.api.FlagSeverity;
 import dev.voicewarden.api.VoiceAction;
 import dev.voicewarden.core.audio.AudioConfig;
 import dev.voicewarden.core.audio.MicSpamConfig;
+import dev.voicewarden.core.audio.MusicSpamConfig;
+import dev.voicewarden.core.audio.SoundboardSpamConfig;
 import dev.voicewarden.core.moderation.CustomCommandSettings;
 import dev.voicewarden.core.moderation.MuteLadderSettings;
 import java.io.IOException;
@@ -143,6 +145,8 @@ public final class ConfigLoader {
                         AudioConfig.MIN_VAD_RMS_THRESHOLD, AudioConfig.MAX_VAD_RMS_THRESHOLD))
                 .workerThreads(reader.integer("audio.worker_threads", AudioConfig.MIN_WORKER_THREADS, AudioConfig.MAX_WORKER_THREADS))
                 .micSpam(micSpam(reader))
+                .soundboardSpam(soundboardSpam(reader))
+                .musicSpam(musicSpam(reader))
                 .build();
     }
 
@@ -159,7 +163,67 @@ public final class ConfigLoader {
                 escalation,
                 reader.integer("audio.mic_spam.window_minutes", MicSpamConfig.MIN_WINDOW_MINUTES, MicSpamConfig.MAX_WINDOW_MINUTES),
                 reader.duration("audio.mic_spam.mute_duration"),
-                reader.bool("audio.mic_spam.notify_discord"));
+                reader.bool("audio.mic_spam.notify_discord"),
+                reader.integer("audio.mic_spam.burst_min_duration_ms",
+                        MicSpamConfig.MIN_BURST_DURATION_MS, MicSpamConfig.MAX_BURST_DURATION_MS),
+                reader.integer("audio.mic_spam.burst_count", MicSpamConfig.MIN_BURST_COUNT, MicSpamConfig.MAX_BURST_COUNT),
+                reader.integer("audio.mic_spam.burst_window_seconds",
+                        MicSpamConfig.MIN_BURST_WINDOW_SECONDS, MicSpamConfig.MAX_BURST_WINDOW_SECONDS));
+    }
+
+    private static SoundboardSpamConfig soundboardSpam(ConfigReader reader) {
+        return new SoundboardSpamConfig(
+                reader.bool("audio.soundboard_spam.enabled"),
+                reader.integer("audio.soundboard_spam.repeat_count",
+                        SoundboardSpamConfig.MIN_REPEAT_COUNT, SoundboardSpamConfig.MAX_REPEAT_COUNT),
+                reader.integer("audio.soundboard_spam.window_seconds",
+                        SoundboardSpamConfig.MIN_WINDOW_SECONDS, SoundboardSpamConfig.MAX_WINDOW_SECONDS),
+                reader.decimal("audio.soundboard_spam.similarity_threshold",
+                        SoundboardSpamConfig.MIN_SIMILARITY_THRESHOLD, SoundboardSpamConfig.MAX_SIMILARITY_THRESHOLD),
+                reader.integer("audio.soundboard_spam.min_clip_ms",
+                        SoundboardSpamConfig.MIN_CLIP_MS, SoundboardSpamConfig.MAX_CLIP_MS),
+                reader.integer("audio.soundboard_spam.cooldown_seconds", 0, SoundboardSpamConfig.MAX_COOLDOWN_SECONDS),
+                reader.read("audio.soundboard_spam.escalation", "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                reader.integer("audio.soundboard_spam.window_minutes",
+                        SoundboardSpamConfig.MIN_ESCALATION_WINDOW_MINUTES, SoundboardSpamConfig.MAX_ESCALATION_WINDOW_MINUTES),
+                reader.duration("audio.soundboard_spam.mute_duration"),
+                reader.bool("audio.soundboard_spam.notify_discord"));
+    }
+
+    private static MusicSpamConfig musicSpam(ConfigReader reader) {
+        MusicSpamConfig.SoundEffects sfx = new MusicSpamConfig.SoundEffects(
+                reader.bool("audio.music_spam.sound_effects.enabled"),
+                reader.decimal("audio.music_spam.sound_effects.threshold",
+                        MusicSpamConfig.SoundEffects.MIN_THRESHOLD, MusicSpamConfig.SoundEffects.MAX_THRESHOLD),
+                reader.integer("audio.music_spam.sound_effects.repeat_count",
+                        MusicSpamConfig.SoundEffects.MIN_REPEAT_COUNT, MusicSpamConfig.SoundEffects.MAX_REPEAT_COUNT),
+                reader.integer("audio.music_spam.sound_effects.window_seconds",
+                        MusicSpamConfig.SoundEffects.MIN_WINDOW_SECONDS, MusicSpamConfig.SoundEffects.MAX_WINDOW_SECONDS),
+                reader.integer("audio.music_spam.sound_effects.cooldown_seconds",
+                        0, MusicSpamConfig.SoundEffects.MAX_COOLDOWN_SECONDS),
+                reader.read("audio.music_spam.sound_effects.escalation",
+                        "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                reader.integer("audio.music_spam.sound_effects.window_minutes",
+                        MusicSpamConfig.SoundEffects.MIN_ESCALATION_WINDOW_MINUTES,
+                        MusicSpamConfig.SoundEffects.MAX_ESCALATION_WINDOW_MINUTES),
+                reader.duration("audio.music_spam.sound_effects.mute_duration"),
+                reader.bool("audio.music_spam.sound_effects.notify_discord"),
+                reader.stringList("audio.music_spam.sound_effects.tags"));
+        return new MusicSpamConfig(
+                reader.bool("audio.music_spam.enabled"),
+                reader.enumValue("audio.music_spam.model", MusicSpamConfig.TaggingModel.class),
+                reader.decimal("audio.music_spam.threshold", MusicSpamConfig.MIN_THRESHOLD, MusicSpamConfig.MAX_THRESHOLD),
+                reader.integer("audio.music_spam.min_duration_seconds",
+                        MusicSpamConfig.MIN_DURATION_SECONDS, MusicSpamConfig.MAX_DURATION_SECONDS),
+                reader.integer("audio.music_spam.detection_window_seconds",
+                        MusicSpamConfig.MIN_DETECTION_WINDOW_SECONDS, MusicSpamConfig.MAX_DETECTION_WINDOW_SECONDS),
+                reader.integer("audio.music_spam.cooldown_seconds", 0, MusicSpamConfig.MAX_COOLDOWN_SECONDS),
+                reader.read("audio.music_spam.escalation", "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                reader.integer("audio.music_spam.window_minutes",
+                        MusicSpamConfig.MIN_ESCALATION_WINDOW_MINUTES, MusicSpamConfig.MAX_ESCALATION_WINDOW_MINUTES),
+                reader.duration("audio.music_spam.mute_duration"),
+                reader.bool("audio.music_spam.notify_discord"),
+                sfx);
     }
 
     private static List<VoiceAction> micSpamEscalation(ConfigReader reader) {
@@ -290,7 +354,8 @@ public final class ConfigLoader {
                 reader.bool(section + ".include_server_info"),
                 reader.bool(section + ".include_audio"),
                 reader.integer(section + ".timeout_seconds", 1, 120),
-                reader.integer(section + ".max_retries", 0, 10));
+                reader.integer(section + ".max_retries", 0, 10),
+                "discord".equals(section) && reader.bool(section + ".notify_report_only"));
     }
 
     private static CustomCommandSettings commands(ConfigReader reader) {

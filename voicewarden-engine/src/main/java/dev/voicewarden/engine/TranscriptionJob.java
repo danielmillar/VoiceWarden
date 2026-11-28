@@ -12,7 +12,7 @@ public sealed interface TranscriptionJob {
     long enqueuedNanos();
 
     default Lane lane() {
-        return this instanceof Final ? Lane.FINAL : Lane.PRIORITY;
+        return this instanceof Final || this instanceof Tag ? Lane.FINAL : Lane.PRIORITY;
     }
 
     enum Lane {
@@ -41,6 +41,14 @@ public sealed interface TranscriptionJob {
         public Verify {
             Objects.requireNonNull(playerId, "playerId");
             Objects.requireNonNull(primaryTranscript, "primaryTranscript");
+            Objects.requireNonNull(pcm16k, "pcm16k");
+        }
+    }
+
+    record Tag(UUID playerId, long utteranceId, int durationMs, short[] pcm16k, long enqueuedNanos)
+            implements TranscriptionJob {
+        public Tag {
+            Objects.requireNonNull(playerId, "playerId");
             Objects.requireNonNull(pcm16k, "pcm16k");
         }
     }

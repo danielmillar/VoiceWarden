@@ -5,7 +5,8 @@ public enum ModelKind {
     OFFLINE_TRANSDUCER(false),
     OFFLINE_MOONSHINE(false),
     OFFLINE_WHISPER(false),
-    SILERO_VAD(false);
+    SILERO_VAD(false),
+    AUDIO_TAGGING(false);
 
     private final boolean streaming;
 

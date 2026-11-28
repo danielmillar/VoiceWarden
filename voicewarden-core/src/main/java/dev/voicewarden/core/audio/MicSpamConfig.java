@@ -15,7 +15,10 @@ public record MicSpamConfig(
         List<VoiceAction> escalation,
         int windowMinutes,
         Duration muteDuration,
-        boolean notifyDiscord) {
+        boolean notifyDiscord,
+        int burstMinDurationMs,
+        int burstCount,
+        int burstWindowSeconds) {
 
     public static final boolean DEFAULT_ENABLED = true;
     public static final int DEFAULT_CLIPPING_SAMPLE_THRESHOLD = 28_000;
@@ -27,6 +30,9 @@ public record MicSpamConfig(
     public static final int DEFAULT_WINDOW_MINUTES = 5;
     public static final Duration DEFAULT_MUTE_DURATION = Duration.ofMinutes(5);
     public static final boolean DEFAULT_NOTIFY_DISCORD = true;
+    public static final int DEFAULT_BURST_MIN_DURATION_MS = 250;
+    public static final int DEFAULT_BURST_COUNT = 3;
+    public static final int DEFAULT_BURST_WINDOW_SECONDS = 15;
 
     public static final int MIN_CLIPPING_SAMPLE_THRESHOLD = 1_000;
     public static final int MAX_CLIPPING_SAMPLE_THRESHOLD = 32_767;
@@ -39,6 +45,12 @@ public record MicSpamConfig(
     public static final int MAX_COOLDOWN_SECONDS = 3_600;
     public static final int MIN_WINDOW_MINUTES = 1;
     public static final int MAX_WINDOW_MINUTES = 1_440;
+    public static final int MIN_BURST_DURATION_MS = 100;
+    public static final int MAX_BURST_DURATION_MS = 2_000;
+    public static final int MIN_BURST_COUNT = 2;
+    public static final int MAX_BURST_COUNT = 20;
+    public static final int MIN_BURST_WINDOW_SECONDS = 3;
+    public static final int MAX_BURST_WINDOW_SECONDS = 120;
 
     public MicSpamConfig {
         clippingSampleThreshold = Math.max(MIN_CLIPPING_SAMPLE_THRESHOLD, Math.min(MAX_CLIPPING_SAMPLE_THRESHOLD, clippingSampleThreshold));
@@ -52,6 +64,36 @@ public record MicSpamConfig(
         if (!muteDuration.isPositive()) {
             muteDuration = DEFAULT_MUTE_DURATION;
         }
+        burstMinDurationMs = Math.max(MIN_BURST_DURATION_MS, Math.min(MAX_BURST_DURATION_MS, burstMinDurationMs));
+        burstCount = Math.max(MIN_BURST_COUNT, Math.min(MAX_BURST_COUNT, burstCount));
+        burstWindowSeconds = Math.max(MIN_BURST_WINDOW_SECONDS, Math.min(MAX_BURST_WINDOW_SECONDS, burstWindowSeconds));
+    }
+
+    public MicSpamConfig(
+            boolean enabled,
+            int clippingSampleThreshold,
+            double clippingRatio,
+            double rmsThreshold,
+            int minDurationMs,
+            int cooldownSeconds,
+            List<VoiceAction> escalation,
+            int windowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord) {
+        this(
+                enabled,
+                clippingSampleThreshold,
+                clippingRatio,
+                rmsThreshold,
+                minDurationMs,
+                cooldownSeconds,
+                escalation,
+                windowMinutes,
+                muteDuration,
+                notifyDiscord,
+                DEFAULT_BURST_MIN_DURATION_MS,
+                DEFAULT_BURST_COUNT,
+                DEFAULT_BURST_WINDOW_SECONDS);
     }
 
     public static MicSpamConfig defaults() {
@@ -65,7 +107,10 @@ public record MicSpamConfig(
                 DEFAULT_ESCALATION,
                 DEFAULT_WINDOW_MINUTES,
                 DEFAULT_MUTE_DURATION,
-                DEFAULT_NOTIFY_DISCORD);
+                DEFAULT_NOTIFY_DISCORD,
+                DEFAULT_BURST_MIN_DURATION_MS,
+                DEFAULT_BURST_COUNT,
+                DEFAULT_BURST_WINDOW_SECONDS);
     }
 
     public VoiceAction action() {

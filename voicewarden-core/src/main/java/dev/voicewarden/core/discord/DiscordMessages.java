@@ -80,21 +80,68 @@ public final class DiscordMessages {
 
     public WebhookMessage micSpam(MicSpamWebhookPayload payload, boolean test) {
         WebhookTarget target = config.flagWebhook();
-        String title = prefix(test) + "Voice mic spam: " + payload.playerName();
-        String summary = "Sustained " + (payload.kind() == AcousticAbuseEvent.Kind.CLIPPING ? "clipped, distorted" : "ear-splitting")
-                + " microphone audio · <t:" + payload.timestamp().getEpochSecond() + ":f>";
+        String title = prefix(test) + acousticTitle(payload.kind()) + ": " + payload.playerName();
+        String summary = acousticSummary(payload) + " · <t:" + payload.timestamp().getEpochSecond() + ":f>";
         List<String> details = new ArrayList<>();
         details.add("**Player** " + payload.playerName() + " (`" + payload.playerId() + "`)");
         details.add("**Kind** " + payload.kind().label() + " · **Action** " + payload.actionTaken().name().toLowerCase(Locale.ROOT));
-        details.add(String.format(Locale.ROOT, "**Peak loudness** %d%% · **Clipped samples** %d%% · **Lasted** %.1fs",
-                Math.round(AcousticAbuseEvent.peakLevel(payload.peakRms()) * 100), Math.round(payload.clippingRatio() * 100),
-                payload.durationMs() / 1000.0));
+        details.add(acousticMetrics(payload));
         AudioAttachment audio = audio(target, payload.pcm16kAudio(), payload.playerName(), payload.timestamp());
         if (audio.note() != null) {
             details.add("**Audio** " + audio.note());
         }
         int color = target.embedColor() > 0 ? target.embedColor() : actionAccentColor(payload.actionTaken());
         return containerMessage(target, color, title, summary, null, List.of(), details, audio);
+    }
+
+    private static String acousticTitle(AcousticAbuseEvent.Kind kind) {
+        return switch (kind) {
+            case CLIPPING, LOUDNESS, BURST_SPAM -> "Voice mic spam";
+            case SOUNDBOARD_REPEAT -> "Voice soundboard spam";
+            case MUSIC -> "Voice music spam";
+            case SOUND_EFFECT -> "Voice sound effect spam";
+        };
+    }
+
+    private static String acousticSummary(MicSpamWebhookPayload payload) {
+        return switch (payload.kind()) {
+            case CLIPPING -> "Sustained clipped, distorted microphone audio";
+            case LOUDNESS -> "Sustained ear-splitting microphone audio";
+            case BURST_SPAM -> "Repeated loud or clipped audio bursts";
+            case SOUNDBOARD_REPEAT -> "Repeated soundboard clip detected";
+            case MUSIC -> "Sustained music played through voice chat";
+            case SOUND_EFFECT -> "Disruptive sound effects played through voice chat";
+        };
+    }
+
+    private static String acousticMetrics(MicSpamWebhookPayload payload) {
+        return switch (payload.kind()) {
+            case CLIPPING, LOUDNESS -> String.format(Locale.ROOT,
+                    "**Peak loudness** %d%% · **Clipped samples** %d%% · **Lasted** %.1fs",
+                    Math.round(AcousticAbuseEvent.peakLevel(payload.peakRms()) * 100),
+                    Math.round(payload.clippingRatio() * 100),
+                    payload.durationMs() / 1000.0);
+            case BURST_SPAM -> String.format(Locale.ROOT,
+                    "**Bursts** %dx · **Peak loudness** %d%% · **Total** %.1fs",
+                    payload.hitCount(),
+                    Math.round(AcousticAbuseEvent.peakLevel(payload.peakRms()) * 100),
+                    payload.durationMs() / 1000.0);
+            case SOUNDBOARD_REPEAT -> String.format(Locale.ROOT,
+                    "**Repeats** %dx · **Similarity** %d%% · **Clip length** %.1fs",
+                    payload.hitCount(),
+                    Math.round(Math.max(0, Math.min(1, payload.score())) * 100),
+                    payload.durationMs() / 1000.0);
+            case MUSIC -> String.format(Locale.ROOT,
+                    "**Confidence** %d%% · **Duration** %.1fs · **Slices** %d",
+                    Math.round(Math.max(0, Math.min(1, payload.score())) * 100),
+                    payload.durationMs() / 1000.0,
+                    payload.hitCount());
+            case SOUND_EFFECT -> String.format(Locale.ROOT,
+                    "**Sound** %s · **Confidence** %d%% · **Hits** %dx",
+                    payload.detail().isBlank() ? "sound effect" : payload.detail(),
+                    Math.round(Math.max(0, Math.min(1, payload.score())) * 100),
+                    payload.hitCount());
+        };
     }
 
     public WebhookMessage mute(MuteWebhookPayload payload, boolean test) {

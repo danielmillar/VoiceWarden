@@ -37,16 +37,6 @@ fuckwits
 fuckwhit
 clusterfuck
 mindfuck
-buttfuck
-butt fuck
-fingerfuck
-fingerfucked
-fingerfucker
-fingerfucking
-fistfuck
-fistfucked
-fistfucker
-fistfucking
 shitfuck
 motherfuck
 motherfucked
@@ -147,11 +137,6 @@ cock
 cocks
 cockhead
 cockheads
-cocksuck
-cocksucked
-cocksucking
-cocksmoker
-cocksmith
 pussy
 pussies
 prick
@@ -194,6 +179,35 @@ tits
 titty
 titties
 juggs
+douche
+douches
+douchebag
+douchebags
+douchecanoe
+skank
+skanks
+skanky
+hooker
+hookers
+horny
+horniest
+
+[EN-MODERATE]
+buttfuck
+butt fuck
+fingerfuck
+fingerfucked
+fingerfucker
+fingerfucking
+fistfuck
+fistfucked
+fistfucker
+fistfucking
+cocksuck
+cocksucked
+cocksucking
+cocksmoker
+cocksmith
 clit
 clits
 clitoris
@@ -226,18 +240,6 @@ spooge
 splooge
 queef
 queaf
-douche
-douches
-douchebag
-douchebags
-douchecanoe
-skank
-skanks
-skanky
-hooker
-hookers
-horny
-horniest
 dildo
 dildos
 vibrator
@@ -369,8 +371,6 @@ futanari
 gokkun
 shibari
 omorashi
-
-[EN-MODERATE]
 fuck you
 fuck off
 go fuck yourself

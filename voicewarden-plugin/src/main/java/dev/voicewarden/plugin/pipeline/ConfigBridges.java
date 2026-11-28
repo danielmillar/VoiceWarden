@@ -1,5 +1,6 @@
 package dev.voicewarden.plugin.pipeline;
 
+import dev.voicewarden.core.audio.MusicSpamConfig;
 import dev.voicewarden.core.config.EngineConfig;
 import dev.voicewarden.core.config.SileroVadConfig;
 import dev.voicewarden.core.config.VoiceReportConfig;
@@ -38,6 +39,8 @@ public final class ConfigBridges {
     public static final String ARG_VAD_THRESHOLD = "--vad-threshold";
     public static final String ARG_VAD_MIN_SPEECH_MS = "--vad-min-speech-ms";
     public static final String ARG_VAD_MIN_SILENCE_MS = "--vad-min-silence-ms";
+    public static final String ARG_NO_AUDIO_TAGGING = "--no-audio-tagging";
+    public static final String ARG_AUDIO_TAGGING_MODEL = "--audio-tagging-model";
     public static final String REPORT_WEBHOOK_TITLE = "Voice report";
     public static final int SOCKET_HASH_CHARS = 12;
 
@@ -135,7 +138,21 @@ public final class ConfigBridges {
                 || !previous.sileroVad().equals(next.sileroVad());
     }
 
+    public static boolean engineRestartNeeded(VoiceWardenConfig previous, VoiceWardenConfig next) {
+        if (engineRestartNeeded(previous.engine(), next.engine())) {
+            return true;
+        }
+        MusicSpamConfig prevMusic = previous.audio().musicSpam();
+        MusicSpamConfig nextMusic = next.audio().musicSpam();
+        return prevMusic.taggingRequired() != nextMusic.taggingRequired()
+                || (nextMusic.taggingRequired() && prevMusic.model() != nextMusic.model());
+    }
+
     public static List<String> engineArgs(EngineConfig engine) {
+        return engineArgs(engine, null);
+    }
+
+    public static List<String> engineArgs(EngineConfig engine, MusicSpamConfig musicSpam) {
         List<String> args = new ArrayList<>();
         if (!engine.autoDownload()) {
             args.add(ARG_NO_AUTO_DOWNLOAD);
@@ -146,14 +163,22 @@ public final class ConfigBridges {
         SileroVadConfig vad = engine.sileroVad();
         if (!vad.enabled()) {
             args.add(ARG_NO_SILERO_VAD);
-            return List.copyOf(args);
+        } else {
+            args.add(ARG_VAD_THRESHOLD);
+            args.add(BigDecimal.valueOf(vad.threshold()).stripTrailingZeros().toPlainString());
+            args.add(ARG_VAD_MIN_SPEECH_MS);
+            args.add(Integer.toString(vad.minSpeechDurationMs()));
+            args.add(ARG_VAD_MIN_SILENCE_MS);
+            args.add(Integer.toString(vad.minSilenceDurationMs()));
         }
-        args.add(ARG_VAD_THRESHOLD);
-        args.add(BigDecimal.valueOf(vad.threshold()).stripTrailingZeros().toPlainString());
-        args.add(ARG_VAD_MIN_SPEECH_MS);
-        args.add(Integer.toString(vad.minSpeechDurationMs()));
-        args.add(ARG_VAD_MIN_SILENCE_MS);
-        args.add(Integer.toString(vad.minSilenceDurationMs()));
+        if (musicSpam != null) {
+            if (!musicSpam.taggingRequired()) {
+                args.add(ARG_NO_AUDIO_TAGGING);
+            } else {
+                args.add(ARG_AUDIO_TAGGING_MODEL);
+                args.add(musicSpam.model().name());
+            }
+        }
         return List.copyOf(args);
     }
 
@@ -168,7 +193,7 @@ public final class ConfigBridges {
                 .profile(engine.profile().name())
                 .modelsDir(modelsDirectory(engine, dataFolder))
                 .threads(Math.max(1, engine.threads()))
-                .extraEngineArgs(engineArgs(engine))
+                .extraEngineArgs(engineArgs(engine, config.audio().musicSpam()))
                 .workingDirectory(dataFolder.resolve(ENGINE_DIRECTORY))
                 .lowerPriority(engine.nicePriority() > 0)
                 .niceLevel(Math.max(0, Math.min(19, engine.nicePriority())));

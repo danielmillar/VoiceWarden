@@ -396,5 +396,14 @@ public final class ShardedAudioPipeline implements AutoCloseable {
                 counters.processingErrors.increment();
             }
         }
+
+        @Override
+        public void onAudioTagSlice(AudioTagSlice slice) {
+            try {
+                delegate.onAudioTagSlice(slice);
+            } catch (RuntimeException e) {
+                counters.processingErrors.increment();
+            }
+        }
     }
 }

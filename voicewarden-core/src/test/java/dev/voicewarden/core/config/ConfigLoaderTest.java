@@ -34,7 +34,7 @@ class ConfigLoaderTest {
     void defaultConfigMatchesThePlan() {
         VoiceWardenConfig config = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value();
 
-        assertEquals(2, config.configVersion());
+        assertEquals(3, config.configVersion());
         assertEquals("server-1", config.serverId());
         assertEquals(VoiceWardenConfig.VoiceBackend.AUTO, config.voiceBackend());
         assertTrue(config.monitorGroups());
@@ -67,7 +67,7 @@ class ConfigLoaderTest {
         assertEquals(10, moderation.windowMinutes());
         assertTrue(moderation.networkStrikes());
         assertEquals(Map.of(
-                FlagSeverity.MILD, List.of(VoiceAction.REPORT, VoiceAction.WARN, VoiceAction.MUTE),
+                FlagSeverity.MILD, List.of(VoiceAction.REPORT),
                 FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
                 FlagSeverity.SEVERE, List.of(VoiceAction.MUTE)), moderation.escalation());
         assertEquals("", moderation.appealUrl());
@@ -151,6 +151,24 @@ class ConfigLoaderTest {
         assertEquals(5, micSpam.windowMinutes());
         assertEquals(Duration.ofMinutes(5), micSpam.muteDuration());
         assertTrue(micSpam.notifyDiscord());
+        assertEquals(250, micSpam.burstMinDurationMs());
+        assertEquals(3, micSpam.burstCount());
+        assertEquals(15, micSpam.burstWindowSeconds());
+    }
+
+    @Test
+    void soundboardAndMusicSpamDefaultsMatchBundledConfig() {
+        AudioConfig audio = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value().audio();
+        assertEquals(dev.voicewarden.core.audio.SoundboardSpamConfig.defaults(), audio.soundboardSpam());
+        assertEquals(dev.voicewarden.core.audio.MusicSpamConfig.defaults(), audio.musicSpam());
+        assertTrue(audio.soundboardSpam().enabled());
+        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.soundboardSpam().escalation());
+        assertTrue(audio.musicSpam().enabled());
+        assertEquals(dev.voicewarden.core.audio.MusicSpamConfig.TaggingModel.TINY, audio.musicSpam().model());
+        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.musicSpam().escalation());
+        assertTrue(audio.musicSpam().soundEffects().enabled());
+        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.musicSpam().soundEffects().escalation());
+        assertTrue(audio.musicSpam().soundEffects().tags().contains("Air horn, truck horn"));
     }
 
     @Test
@@ -260,7 +278,7 @@ class ConfigLoaderTest {
         assertEquals(2, config.engine().threads());
         assertEquals(19, config.engine().nicePriority());
         assertEquals(1, config.moderation().flagThreshold());
-        assertEquals(List.of(VoiceAction.REPORT, VoiceAction.WARN, VoiceAction.MUTE), config.moderation().escalation().get(FlagSeverity.MILD));
+        assertEquals(List.of(VoiceAction.REPORT), config.moderation().escalation().get(FlagSeverity.MILD));
         assertEquals(new TreeMap<>(Map.of(1, Duration.ofMinutes(2))), config.muteLadder().tiers());
         assertEquals(Duration.ofHours(24), config.muteLadder().maxTierDuration());
         assertEquals(StorageConfig.Type.SQLITE, config.storage().type());
