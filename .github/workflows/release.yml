@@ -6,6 +6,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Markdown release notes for GitHub, Modrinth, and Hangar (overrides auto-generated notes)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -68,6 +74,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           TAG_EXISTS: ${{ steps.version.outputs.tag_exists }}
           JAR: voicewarden-plugin/build/libs/VoiceWarden-${{ steps.version.outputs.version }}.jar
+          RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           sha256sum "$JAR" | sed 's#voicewarden-plugin/build/libs/##' > "$JAR.sha256"
           cp "$JAR" voicewarden-plugin/build/libs/VoiceWarden.jar
@@ -75,8 +82,16 @@ jobs:
             git tag "$TAG" "$GITHUB_SHA"
             git push origin "refs/tags/$TAG"
           fi
-          gh release create "$TAG" "$JAR" "$JAR.sha256" voicewarden-plugin/build/libs/VoiceWarden.jar \
-            --verify-tag --generate-notes --title "VoiceWarden $TAG"
+          if [ -n "$RELEASE_NOTES" ]; then
+            notes_file=$(mktemp)
+            printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
+            gh release create "$TAG" "$JAR" "$JAR.sha256" voicewarden-plugin/build/libs/VoiceWarden.jar \
+              --verify-tag --notes-file "$notes_file" --title "VoiceWarden $TAG"
+            rm -f "$notes_file"
+          else
+            gh release create "$TAG" "$JAR" "$JAR.sha256" voicewarden-plugin/build/libs/VoiceWarden.jar \
+              --verify-tag --generate-notes --title "VoiceWarden $TAG"
+          fi
       - name: Collect release changelog and supported platform versions
         env:
           GH_TOKEN: ${{ github.token }}
