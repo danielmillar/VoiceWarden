@@ -6,7 +6,7 @@
 # New messages are added here automatically on upgrade. Your edits are kept.
 
 # Schema version of this file. VoiceWarden manages it. Do not edit.
-config-version: 2
+config-version: 3
 
 # Colour palette available in every message as tags. Values are hex (#RRGGBB) or named colours.
 # Change these to re-theme the whole plugin.

@@ -3,7 +3,7 @@
 # New options are added here automatically on upgrade. Your comments and values are kept.
 
 # Schema version of this file. VoiceWarden manages it. Do not edit.
-config-version: 2
+config-version: 3
 
 # Identifies this server in shared storage, staff alerts and Discord embeds.
 # Give each server on a network its own id when they share a MySQL/MariaDB database.

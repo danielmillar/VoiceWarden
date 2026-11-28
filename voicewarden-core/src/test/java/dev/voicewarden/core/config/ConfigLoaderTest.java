@@ -34,7 +34,7 @@ class ConfigLoaderTest {
     void defaultConfigMatchesThePlan() {
         VoiceWardenConfig config = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value();
 
-        assertEquals(2, config.configVersion());
+        assertEquals(3, config.configVersion());
         assertEquals("server-1", config.serverId());
         assertEquals(VoiceWardenConfig.VoiceBackend.AUTO, config.voiceBackend());
         assertTrue(config.monitorGroups());

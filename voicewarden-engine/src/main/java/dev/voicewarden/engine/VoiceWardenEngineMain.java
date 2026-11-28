@@ -11,7 +11,7 @@ import org.slf4j.LoggerFactory;
 
 public final class VoiceWardenEngineMain {
 
-    public static final String ENGINE_VERSION = "1.0.0";
+    public static final String ENGINE_VERSION = "1.1.0";
     public static final int EXIT_USAGE = 64;
     public static final int EXIT_IO = 74;
     public static final int EXIT_CONFIG = 78;
