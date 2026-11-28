@@ -245,6 +245,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         lines.add(replies.line(sender, STATS_HEADER, Map.of()));
         lines.add(stat(sender, "Engine", engineSummary(status)));
         lines.add(stat(sender, "Audio", runtime.audioStats().map(VoiceWardenCommand::audioSummary).orElse("not running")));
+        lines.add(stat(sender, "Audio guard", status.audioGuard().summary(status.engineConnected())));
         lines.add(stat(sender, "Moderation", status.transcripts() + " transcripts, " + status.flags() + " flags, "
                 + status.actions() + " actions, " + status.unconfirmed() + " unconfirmed, "
                 + status.pendingVerifications() + " Double Checks in flight"));
@@ -269,6 +270,9 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         lines.add(check(sender, true, "Double Check", status.doubleCheck()
                 ? "on, hits are verified before anyone is punished"
                 : "off or not supported by this profile, hits are acted on directly"));
+        VoiceModerationPipeline.AudioGuardStatus audioGuard = status.audioGuard();
+        lines.add(check(sender, !audioGuard.taggingRequired() || status.engineConnected(),
+                "Audio guard", audioGuard.summary(status.engineConnected())));
         Optional<AudioPipelineStats> audio = runtime.audioStats();
         lines.add(check(sender, audio.isPresent() && audio.get().processingErrors() == 0 && audio.get().decodeErrors() == 0,
                 "Audio pipeline", audio.map(VoiceWardenCommand::audioSummary).orElse("not running")));

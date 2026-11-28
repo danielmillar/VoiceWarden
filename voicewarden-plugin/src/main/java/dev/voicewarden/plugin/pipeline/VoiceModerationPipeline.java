@@ -170,6 +170,57 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         }
     }
 
+    public record AudioGuardStatus(
+            boolean micSpam,
+            boolean soundboard,
+            boolean music,
+            boolean soundEffects,
+            String taggingModel,
+            int soundEffectTagCount,
+            long tagsProcessed) {
+
+        public static final AudioGuardStatus NONE = new AudioGuardStatus(false, false, false, false, "", 0, 0);
+
+        public AudioGuardStatus {
+            Objects.requireNonNull(taggingModel, "taggingModel");
+        }
+
+        public boolean taggingRequired() {
+            return music || (soundEffects && soundEffectTagCount > 0);
+        }
+
+        public String summary(boolean engineConnected) {
+            List<String> enabled = new ArrayList<>(4);
+            if (micSpam) {
+                enabled.add("mic spam");
+            }
+            if (soundboard) {
+                enabled.add("soundboard");
+            }
+            if (music) {
+                enabled.add("music");
+            }
+            if (soundEffects && soundEffectTagCount > 0) {
+                enabled.add("sound effects (" + soundEffectTagCount + " tags)");
+            }
+            if (enabled.isEmpty()) {
+                return "off";
+            }
+            String joined = String.join(", ", enabled);
+            if (!taggingRequired()) {
+                return joined;
+            }
+            if (!engineConnected) {
+                return joined + " (engine disconnected; " + taggingModel + " inactive)";
+            }
+            String suffix = " via " + taggingModel;
+            if (tagsProcessed > 0) {
+                suffix += ", " + tagsProcessed + " slices tagged";
+            }
+            return joined + suffix;
+        }
+    }
+
     public record Status(
             boolean engineConnected,
             String engineProfile,
@@ -183,7 +234,31 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             long flags,
             long actions,
             long unconfirmed,
-            int debugTargets) {
+            int debugTargets,
+            AudioGuardStatus audioGuard) {
+
+        public Status {
+            audioGuard = audioGuard == null ? AudioGuardStatus.NONE : audioGuard;
+        }
+
+        public Status(
+                boolean engineConnected,
+                String engineProfile,
+                String engineVersion,
+                double engineLatencyMs,
+                boolean doubleCheck,
+                int liveBuffers,
+                int cachedUtterances,
+                int pendingVerifications,
+                long transcripts,
+                long flags,
+                long actions,
+                long unconfirmed,
+                int debugTargets) {
+            this(engineConnected, engineProfile, engineVersion, engineLatencyMs, doubleCheck, liveBuffers,
+                    cachedUtterances, pendingVerifications, transcripts, flags, actions, unconfirmed, debugTargets,
+                    AudioGuardStatus.NONE);
+        }
     }
 
     public record Services(ModerationEngine moderation, DiscordWebhookClient discord) {
@@ -281,6 +356,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     private final AtomicLong flagCount = new AtomicLong();
     private final AtomicLong actionCount = new AtomicLong();
     private final AtomicLong unconfirmedCount = new AtomicLong();
+    private final AtomicLong tagCount = new AtomicLong();
     private final List<TaskHandle> tasks = new ArrayList<>();
     private volatile Settings settings;
     private volatile Services services;
@@ -455,6 +531,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (closed) {
             return;
         }
+        tagCount.incrementAndGet();
         notifyTagDebug(result);
         UtteranceKey key = new UtteranceKey(result.playerId(), result.utteranceId());
         short[] audio = tagAudio.get(key);
@@ -588,12 +665,22 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     public Status status() {
         EngineClient current = client;
         boolean connected = current != null && current.isConnected();
+        Settings currentSettings = settings;
+        MusicSpamConfig music = currentSettings.musicSpam();
+        AudioGuardStatus guard = new AudioGuardStatus(
+                currentSettings.micSpam().enabled(),
+                currentSettings.soundboardSpam().enabled(),
+                music.enabled(),
+                music.soundEffects().enabled(),
+                "CED-" + music.model().name(),
+                music.soundEffects().tags().size(),
+                tagCount.get());
         return new Status(
                 connected,
                 connected ? current.engineProfile() : "",
                 connected ? current.engineVersion() : "",
                 connected ? current.averageLatencyMs() : -1,
-                settings.doubleCheck(),
+                currentSettings.doubleCheck(),
                 liveAudio.size(),
                 finalAudio.size(),
                 pending.size(),
@@ -601,7 +688,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 flagCount.get(),
                 actionCount.get(),
                 unconfirmedCount.get(),
-                debugViewers.size());
+                debugViewers.size(),
+                guard);
     }
 
     @Override
