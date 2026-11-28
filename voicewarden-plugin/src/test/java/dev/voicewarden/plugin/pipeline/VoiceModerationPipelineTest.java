@@ -473,12 +473,27 @@ class VoiceModerationPipelineTest {
         assertFalse(mutes.isMuted(speakerId));
         assertEquals(0, strikes.countRecentStrikes(speakerId, START.minusSeconds(1)));
         assertTrue(eventsOf(VoiceStrikeEvent.class).isEmpty());
+        verify(discord, never()).sendFlag(any());
 
         pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 11L, false, true, false, ConfirmationState.UNCHECKED,
                 "snarfle", "en", 100));
         assertFalse(mutes.isMuted(speakerId), "prior report-only mild hits must not push first moderate hit straight to mute");
         assertTrue(said(speaker).stream().anyMatch(line -> line.contains("WARNING!")));
         assertEquals(1, strikes.countRecentStrikes(speakerId, START.minusSeconds(1)));
+        verify(discord, times(1)).sendFlag(any());
+    }
+
+    @Test
+    void mildWordPostsToDiscordWhenNotifyReportOnlyIsEnabled() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
+                .replace("    enabled: true\n    # Hits the verifier", "    enabled: false\n    # Hits the verifier")
+                .replace("  notify_report_only: false", "  notify_report_only: true");
+        build(ConfigLoader.loadConfig(yaml).value());
+        speak();
+        pipeline.onTranscript(live(speakerId, "oh frell"));
+
+        verify(discord, times(1)).sendFlag(any());
     }
 
     @Test

@@ -113,7 +113,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             String serverId,
             MicSpamConfig micSpam,
             SoundboardSpamConfig soundboardSpam,
-            MusicSpamConfig musicSpam) {
+            MusicSpamConfig musicSpam,
+            boolean discordNotifyReportOnly) {
 
         public Settings {
             Objects.requireNonNull(appealUrl, "appealUrl");
@@ -126,7 +127,18 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
         public Settings(boolean doubleCheck, String appealUrl, int maxUtteranceSamples, String serverId, MicSpamConfig micSpam) {
             this(doubleCheck, appealUrl, maxUtteranceSamples, serverId, micSpam,
-                    SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults());
+                    SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults(), false);
+        }
+
+        public Settings(
+                boolean doubleCheck,
+                String appealUrl,
+                int maxUtteranceSamples,
+                String serverId,
+                MicSpamConfig micSpam,
+                SoundboardSpamConfig soundboardSpam,
+                MusicSpamConfig musicSpam) {
+            this(doubleCheck, appealUrl, maxUtteranceSamples, serverId, micSpam, soundboardSpam, musicSpam, false);
         }
 
         public static Settings from(VoiceWardenConfig config) {
@@ -137,7 +149,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     config.serverId(),
                     config.audio().micSpam(),
                     config.audio().soundboardSpam(),
-                    config.audio().musicSpam());
+                    config.audio().musicSpam(),
+                    config.discord().notifyReportOnly());
         }
     }
 
@@ -1189,7 +1202,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     current.moderation().settings().flagThreshold(), decision.action().orElse(VoiceAction.REPORT),
                     detection.transcript(), detection.matchedWords()));
         }
-        List<ConversationLine> context = decision.mute() || decision.discordAlert() ? nearbyConversation(hit) : List.of();
+        boolean sendDiscordFlag = decision.discordAlert()
+                && (decision.action().orElse(null) != VoiceAction.REPORT || settings.discordNotifyReportOnly());
+        List<ConversationLine> context = decision.mute() || sendDiscordFlag ? nearbyConversation(hit) : List.of();
         Map<String, String> values = alertValues(decision);
         if (decision.staffAlert()) {
             MessageKey alertKey = decision.action().orElse(VoiceAction.REPORT) == VoiceAction.REPORT
@@ -1213,7 +1228,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 }
             });
         }
-        if (decision.discordAlert()) {
+        if (sendDiscordFlag) {
             send(current.discord().sendFlag(flagPayload(hit, decision, detection.confirmation(), decision.action().orElse(null), context)), "flag");
         }
     }

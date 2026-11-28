@@ -354,7 +354,8 @@ public final class ConfigLoader {
                 reader.bool(section + ".include_server_info"),
                 reader.bool(section + ".include_audio"),
                 reader.integer(section + ".timeout_seconds", 1, 120),
-                reader.integer(section + ".max_retries", 0, 10));
+                reader.integer(section + ".max_retries", 0, 10),
+                "discord".equals(section) && reader.bool(section + ".notify_report_only"));
     }
 
     private static CustomCommandSettings commands(ConfigReader reader) {

@@ -345,6 +345,8 @@ discord:
   include_server_info: true
   # Attach the offending audio as a WAV file.
   include_audio: false
+  # Also post report-only flags (such as mild profanity) to Discord. Off keeps them in staff chat only.
+  notify_report_only: false
   # Seconds to wait for Discord before giving up on one attempt.
   timeout_seconds: 10
   # Extra attempts after a failure.

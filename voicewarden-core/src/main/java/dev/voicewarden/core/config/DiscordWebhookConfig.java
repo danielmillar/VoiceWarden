@@ -16,7 +16,26 @@ public record DiscordWebhookConfig(
         boolean includeServerInfo,
         boolean includeAudio,
         int timeoutSeconds,
-        int maxRetries) {
+        int maxRetries,
+        boolean notifyReportOnly) {
+
+    public DiscordWebhookConfig(
+            boolean enabled,
+            String webhookUrl,
+            String username,
+            String avatarUrl,
+            int color,
+            String title,
+            String footer,
+            List<String> rolePings,
+            TranscriptInclusion includeTranscript,
+            boolean includeServerInfo,
+            boolean includeAudio,
+            int timeoutSeconds,
+            int maxRetries) {
+        this(enabled, webhookUrl, username, avatarUrl, color, title, footer, rolePings,
+                includeTranscript, includeServerInfo, includeAudio, timeoutSeconds, maxRetries, false);
+    }
 
     public enum TranscriptInclusion {
         FLAGGED,
@@ -45,6 +64,7 @@ public record DiscordWebhookConfig(
                 + ", username=" + username + ", avatarUrl=" + avatarUrl + ", color=#" + String.format("%06X", color)
                 + ", title=" + title + ", footer=" + footer + ", rolePings=" + rolePings
                 + ", includeTranscript=" + includeTranscript + ", includeServerInfo=" + includeServerInfo
-                + ", includeAudio=" + includeAudio + ", timeoutSeconds=" + timeoutSeconds + ", maxRetries=" + maxRetries + "]";
+                + ", includeAudio=" + includeAudio + ", timeoutSeconds=" + timeoutSeconds + ", maxRetries=" + maxRetries
+                + ", notifyReportOnly=" + notifyReportOnly + "]";
     }
 }
