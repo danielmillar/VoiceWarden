@@ -150,7 +150,9 @@ public final class AudioTagMonitor {
         }
         IpcMessage.AudioTag bestMatch = null;
         for (IpcMessage.AudioTag tag : result.topTags()) {
-            if (tag.score() >= sfx.threshold() && targets.contains(tag.name().trim().toLowerCase(Locale.ROOT))) {
+            if (tag.score() >= sfx.threshold()
+                    && tag.score() > result.speechScore()
+                    && targets.contains(tag.name().trim().toLowerCase(Locale.ROOT))) {
                 if (bestMatch == null || tag.score() > bestMatch.score()) {
                     bestMatch = tag;
                 }

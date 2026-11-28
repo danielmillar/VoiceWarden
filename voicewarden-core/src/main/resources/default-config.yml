@@ -110,7 +110,7 @@ audio:
     # Rolling window in seconds for remembering recent clip fingerprints (10-600).
     window_seconds: 60
     # Acoustic similarity required to count two clips as the same sound (0.55-0.98).
-    similarity_threshold: 0.78
+    similarity_threshold: 0.84
     # Shortest active clip in milliseconds to fingerprint (200-3000).
     min_clip_ms: 350
     # Seconds before the same player can trigger again.
@@ -142,7 +142,7 @@ audio:
     # Catches disruptive sound effects recognized by the audio tagging model (air horns, sirens, alarms, etc.).
     sound_effects:
       enabled: true
-      # Minimum tag confidence (0.05-0.95) for a sound effect hit.
+      # Minimum tag confidence (0.05-0.95) for a sound effect hit. Speech must also score lower than the tag.
       threshold: 0.45
       # Matching sound effect hits inside window_seconds before acting (1-20).
       repeat_count: 2
@@ -153,6 +153,8 @@ audio:
       mute_duration: "5m"
       notify_discord: true
       # AudioSet class names (case-insensitive) treated as disruptive sound effects.
+      # Human vocalizations (e.g. "Screaming", "Burping, eructation", "Wail, moan", "Baby cry, infant cry")
+      # are left off by default to avoid false positives during normal voice chat, but can be added here.
       tags:
         - "Air horn, truck horn"
         - "Vehicle horn, car horn, honking"
@@ -175,10 +177,6 @@ audio:
         - "Telephone bell ringing"
         - "Telephone dialing, DTMF"
         - "Fart"
-        - "Burping, eructation"
-        - "Screaming"
-        - "Wail, moan"
-        - "Baby cry, infant cry"
         - "Boom"
         - "Explosion"
         - "Gunshot, gunfire"

@@ -20,7 +20,7 @@ public record SoundboardSpamConfig(
     public static final boolean DEFAULT_ENABLED = true;
     public static final int DEFAULT_REPEAT_COUNT = 3;
     public static final int DEFAULT_WINDOW_SECONDS = 60;
-    public static final double DEFAULT_SIMILARITY_THRESHOLD = 0.78;
+    public static final double DEFAULT_SIMILARITY_THRESHOLD = 0.84;
     public static final int DEFAULT_MIN_CLIP_MS = 350;
     public static final int DEFAULT_COOLDOWN_SECONDS = 15;
     public static final List<VoiceAction> DEFAULT_ESCALATION = List.of(VoiceAction.WARN, VoiceAction.MUTE);

@@ -65,4 +65,16 @@ class AudioTagMonitorTest {
         assertEquals("Air horn, truck horn", event.detail());
         assertEquals(2, event.hitCount());
     }
+
+    @Test
+    void speechDominatedSliceDoesNotTriggerSoundEffect() {
+        AudioTagMonitor monitor = new AudioTagMonitor(MusicSpamConfig.defaults());
+        IpcMessage.AudioTagResult speechWithBackgroundHorn = new IpcMessage.AudioTagResult(
+                PLAYER, 4L, 1_500, 0.05f, 0.72f,
+                List.of(new IpcMessage.AudioTag("Speech", 0.72f),
+                        new IpcMessage.AudioTag("Air horn, truck horn", 0.55f)), 15);
+
+        assertTrue(monitor.record(speechWithBackgroundHorn, CLIP, START).isEmpty());
+        assertTrue(monitor.record(speechWithBackgroundHorn, CLIP, START.plusSeconds(3)).isEmpty());
+    }
 }
