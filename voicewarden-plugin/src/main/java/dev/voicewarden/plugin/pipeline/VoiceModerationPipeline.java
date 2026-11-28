@@ -529,6 +529,13 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         debugViewers.values().removeIf(Set::isEmpty);
     }
 
+    public void pardon(UUID playerId) {
+        audioSpamHits.remove(playerId);
+        lastAudioAction.remove(playerId);
+        abuseCooldowns.values().forEach(map -> map.remove(playerId));
+        tagMonitor.clearPlayer(playerId);
+    }
+
     public void onPlayerQuit(UUID playerId) {
         services.moderation().clearSession(playerId);
         tagMonitor.clearPlayer(playerId);

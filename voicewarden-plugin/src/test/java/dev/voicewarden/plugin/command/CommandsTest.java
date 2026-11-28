@@ -282,6 +282,7 @@ class CommandsTest {
 
         assertFalse(mutes.isMuted(target.getUniqueId()));
         assertEquals(0, storage.countActiveStrikes(target.getUniqueId(), START.minusSeconds(60), true));
+        verify(pipeline).pardon(target.getUniqueId());
         assertTrue(said(admin).stream().anyMatch(line -> line.contains("Pardoned Target")));
         verify(discord).sendMute(any());
     }

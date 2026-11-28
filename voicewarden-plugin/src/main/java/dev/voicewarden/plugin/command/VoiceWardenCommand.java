@@ -359,6 +359,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         scheduler.runAsync(() -> {
             try {
                 runtime.moderation().pardon(player.id());
+                runtime.pipeline().pardon(player.id());
             } catch (RuntimeException e) {
                 logger.log(Level.WARNING, "Could not clear strikes for " + player.name(), e);
             }

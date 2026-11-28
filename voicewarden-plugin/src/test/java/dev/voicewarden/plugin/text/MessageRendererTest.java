@@ -161,6 +161,20 @@ class MessageRendererTest {
     }
 
     @Test
+    void reportOnlyFlagAlertIsSingleLineWithoutStrikesInHover() {
+        Component rendered = TestMessages.renderer().render(MessageKey.ALERTS_FLAGGED_REPORT, Map.of(
+                "player", "Steve", "words", "damn", "severity", "mild", "action", "report",
+                "strikes", "0", "transcript", "oh damn", "server", "s1"));
+
+        assertEquals("FLAG Steve · damn · report", plain(rendered));
+        HoverEvent<?> hover = firstHover(rendered);
+        assertNotNull(hover);
+        String hoverText = plain((Component) hover.value());
+        assertFalse(hoverText.contains("Strikes:"), hoverText);
+        assertTrue(hoverText.contains("oh damn"), hoverText);
+    }
+
+    @Test
     void valuesOutsideTagsAreNeverParsedAsMiniMessage() {
         Component rendered = TestMessages.renderer().render(MessageKey.MUTE_MUTED,
                 Map.of("duration", "5m", "reason", "<click:run_command:/op me>pwn"));

@@ -566,6 +566,19 @@ class VoiceModerationPipelineTest {
     }
 
     @Test
+    void pardonResetsAudioSpamEscalation() {
+        build(config(false));
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId));
+
+        pipeline.pardon(speakerId);
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId), "pardoned player should receive a warning again rather than muting");
+    }
+
+    @Test
     void everyFinalTranscriptIsKeptForReports() {
         pipeline.onTranscript(finalResult(speakerId, "hello there"));
         pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 8L, true, false, false, ConfirmationState.UNCHECKED,
