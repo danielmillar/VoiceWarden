@@ -1,6 +1,7 @@
 package dev.voicewarden.core.audio;
 
 import dev.voicewarden.api.VoiceAction;
+import dev.voicewarden.core.moderation.EscalationStep;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -13,6 +14,7 @@ public record MicSpamConfig(
         int minDurationMs,
         int cooldownSeconds,
         List<VoiceAction> escalation,
+        List<EscalationStep> escalationSteps,
         int windowMinutes,
         Duration muteDuration,
         boolean notifyDiscord,
@@ -58,7 +60,13 @@ public record MicSpamConfig(
         rmsThreshold = clamp(rmsThreshold, MIN_RMS_THRESHOLD, MAX_RMS_THRESHOLD, DEFAULT_RMS_THRESHOLD);
         minDurationMs = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, minDurationMs));
         cooldownSeconds = Math.max(0, Math.min(MAX_COOLDOWN_SECONDS, cooldownSeconds));
-        escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+        if (escalationSteps != null && !escalationSteps.isEmpty()) {
+            escalationSteps = List.copyOf(escalationSteps);
+            escalation = escalationSteps.stream().map(EscalationStep::action).toList();
+        } else {
+            escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+            escalationSteps = EscalationStep.fromActions(escalation);
+        }
         windowMinutes = Math.max(MIN_WINDOW_MINUTES, Math.min(MAX_WINDOW_MINUTES, windowMinutes));
         Objects.requireNonNull(muteDuration, "muteDuration");
         if (!muteDuration.isPositive()) {
@@ -67,6 +75,39 @@ public record MicSpamConfig(
         burstMinDurationMs = Math.max(MIN_BURST_DURATION_MS, Math.min(MAX_BURST_DURATION_MS, burstMinDurationMs));
         burstCount = Math.max(MIN_BURST_COUNT, Math.min(MAX_BURST_COUNT, burstCount));
         burstWindowSeconds = Math.max(MIN_BURST_WINDOW_SECONDS, Math.min(MAX_BURST_WINDOW_SECONDS, burstWindowSeconds));
+    }
+
+    public MicSpamConfig(
+            boolean enabled,
+            int clippingSampleThreshold,
+            double clippingRatio,
+            double rmsThreshold,
+            int minDurationMs,
+            int cooldownSeconds,
+            List<VoiceAction> escalation,
+            int windowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord,
+            int burstMinDurationMs,
+            int burstCount,
+            int burstWindowSeconds) {
+        this(
+                enabled,
+                clippingSampleThreshold,
+                clippingRatio,
+                rmsThreshold,
+                minDurationMs,
+                cooldownSeconds,
+                escalation,
+                escalation == null || escalation.isEmpty()
+                        ? EscalationStep.fromActions(DEFAULT_ESCALATION)
+                        : EscalationStep.fromActions(escalation),
+                windowMinutes,
+                muteDuration,
+                notifyDiscord,
+                burstMinDurationMs,
+                burstCount,
+                burstWindowSeconds);
     }
 
     public MicSpamConfig(
@@ -96,6 +137,37 @@ public record MicSpamConfig(
                 DEFAULT_BURST_WINDOW_SECONDS);
     }
 
+    public static MicSpamConfig withSteps(
+            boolean enabled,
+            int clippingSampleThreshold,
+            double clippingRatio,
+            double rmsThreshold,
+            int minDurationMs,
+            int cooldownSeconds,
+            List<EscalationStep> escalationSteps,
+            int windowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord,
+            int burstMinDurationMs,
+            int burstCount,
+            int burstWindowSeconds) {
+        return new MicSpamConfig(
+                enabled,
+                clippingSampleThreshold,
+                clippingRatio,
+                rmsThreshold,
+                minDurationMs,
+                cooldownSeconds,
+                DEFAULT_ESCALATION,
+                escalationSteps,
+                windowMinutes,
+                muteDuration,
+                notifyDiscord,
+                burstMinDurationMs,
+                burstCount,
+                burstWindowSeconds);
+    }
+
     public static MicSpamConfig defaults() {
         return new MicSpamConfig(
                 DEFAULT_ENABLED,
@@ -118,8 +190,12 @@ public record MicSpamConfig(
     }
 
     public VoiceAction actionForHit(int hitNumber) {
-        int index = Math.min(Math.max(0, hitNumber - 1), escalation.size() - 1);
-        return escalation.get(index);
+        return stepForHit(hitNumber).action();
+    }
+
+    public EscalationStep stepForHit(int hitNumber) {
+        int index = Math.min(Math.max(0, hitNumber - 1), escalationSteps.size() - 1);
+        return escalationSteps.get(index);
     }
 
     public Duration cooldown() {

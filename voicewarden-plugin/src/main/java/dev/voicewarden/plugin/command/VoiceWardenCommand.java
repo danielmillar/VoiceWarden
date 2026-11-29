@@ -62,9 +62,13 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
     static final String DEBUG_OFF = "<primary><b>DEBUG</b></primary> <body>Stopped streaming transcripts for <accent><player></accent>.";
     static final String RELOAD_NOTE = "<warning><b>NOTE</b></warning> <body><note>";
     static final String UPDATE_CHECKING = "<primary><b>UPDATE</b></primary> <body>Checking for updates…";
+    static final String UPDATE_STAGING = "<primary><b>UPDATE</b></primary> <body>Checking for and downloading the latest release…";
     static final String UPDATE_CURRENT = "<success><b>UP TO DATE</b></success> <body>VoiceWarden <accent><current></accent> is up to date.";
-    static final String UPDATE_AVAILABLE = "<primary><b>UPDATE!</b></primary> <body>VoiceWarden <accent><latest></accent> is available.<newline>   <muted>You are running <current>.";
+    static final String UPDATE_AVAILABLE = "<primary><b>UPDATE!</b></primary> <body>VoiceWarden <accent><latest></accent> is available.<newline>   <muted>You are running <current>. Run /vw update to stage it.";
+    static final String UPDATE_STAGED = "<success><b>STAGED!</b></success> <body>Downloaded VoiceWarden <accent><latest></accent> to <accent>plugins/update/<file></accent>.<newline>   <muted>Restart the server to apply it.";
+    static final String UPDATE_ALREADY_STAGED = "<primary><b>UPDATE</b></primary> <body>VoiceWarden <accent><latest></accent> is already staged in <accent>plugins/update/<file></accent>.<newline>   <muted>Restart the server to apply it.";
     static final String UPDATE_FAILED = "<oops>The update check failed.<newline>   <muted><reason>";
+    static final String UPDATE_STAGE_FAILED = "<oops>Could not stage the update.<newline>   <muted><reason>";
     static final String CONSENT_VIEW = "<primary><b>CONSENT</b></primary> <body><accent><player></accent>'s voice consent is <accent><status></accent>.";
     static final String CONSENT_RESET = "<success><b>RESET!</b></success> <body>Reset voice consent for <accent><player></accent>.";
     static final String CONSENT_RESET_FAILED = "<oops>Could not reset voice consent for <accent><player></accent>.<newline>   <muted><reason>";
@@ -86,7 +90,8 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         TEST(ADMIN, "/vw test [webhook]"),
         DEBUG(ADMIN, "/vw debug <player>"),
         CONSENT(ADMIN, "/vw consent <player> [reset]"),
-        UPDATECHECK(ADMIN, "/vw updatecheck");
+        UPDATECHECK(ADMIN, "/vw updatecheck"),
+        UPDATE(ADMIN, "/vw update");
 
         private final String permission;
         private final String usage;
@@ -171,6 +176,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
             case DEBUG -> debug(sender, rest[0]);
             case CONSENT -> consent(sender, rest);
             case UPDATECHECK -> updateCheck(sender);
+            case UPDATE -> stageUpdate(sender);
         }
         return true;
     }
@@ -526,6 +532,24 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
                 case UP_TO_DATE -> replies.template(sender, UPDATE_CURRENT, Map.of("current", result.current()));
                 case UPDATE_AVAILABLE -> replies.template(sender, UPDATE_AVAILABLE, Map.of("current", result.current(), "latest", result.latest()));
                 case FAILED -> replies.template(sender, UPDATE_FAILED, Map.of("reason", result.message()));
+            }
+        });
+    }
+
+    private void stageUpdate(CommandSender sender) {
+        replies.template(sender, UPDATE_STAGING, Map.of());
+        runtime.updates().stageUpdate(runtime.updateFolder()).whenComplete((result, error) -> {
+            if (error != null || result == null) {
+                replies.template(sender, UPDATE_STAGE_FAILED,
+                        Map.of("reason", error == null ? "no result" : String.valueOf(error.getMessage())));
+                return;
+            }
+            switch (result.status()) {
+                case UP_TO_DATE -> replies.template(sender, UPDATE_CURRENT, Map.of("current", result.current()));
+                case STAGED -> replies.template(sender, UPDATE_STAGED, Map.of("latest", result.latest(), "file", result.fileName()));
+                case ALREADY_STAGED -> replies.template(sender, UPDATE_ALREADY_STAGED,
+                        Map.of("latest", result.latest(), "file", result.fileName()));
+                case FAILED -> replies.template(sender, UPDATE_STAGE_FAILED, Map.of("reason", result.message()));
             }
         });
     }

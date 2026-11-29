@@ -84,7 +84,15 @@ public final class PluginFiles {
         result.skippedReason().ifPresent(reason -> warnings.add(file + " was not updated: " + reason));
         if (result.created()) {
             notices.add("Created " + file + ".");
-        } else if (!result.addedKeys().isEmpty()) {
+            return;
+        }
+        if (result.migrated()) {
+            String backupNote = result.backupPath()
+                    .map(path -> " (backup saved to " + path.getFileName() + ")")
+                    .orElse("");
+            notices.add("Migrated " + file + backupNote + ": " + String.join("; ", result.migrationNotes()));
+        }
+        if (!result.addedKeys().isEmpty()) {
             notices.add("Added new settings to " + file + ": " + String.join(", ", result.addedKeys()));
         }
     }

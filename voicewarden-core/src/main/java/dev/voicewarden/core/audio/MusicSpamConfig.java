@@ -1,6 +1,7 @@
 package dev.voicewarden.core.audio;
 
 import dev.voicewarden.api.VoiceAction;
+import dev.voicewarden.core.moderation.EscalationStep;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -13,6 +14,7 @@ public record MusicSpamConfig(
         int detectionWindowSeconds,
         int cooldownSeconds,
         List<VoiceAction> escalation,
+        List<EscalationStep> escalationSteps,
         int escalationWindowMinutes,
         Duration muteDuration,
         boolean notifyDiscord,
@@ -30,6 +32,7 @@ public record MusicSpamConfig(
             int windowSeconds,
             int cooldownSeconds,
             List<VoiceAction> escalation,
+            List<EscalationStep> escalationSteps,
             int escalationWindowMinutes,
             Duration muteDuration,
             boolean notifyDiscord,
@@ -94,7 +97,13 @@ public record MusicSpamConfig(
             repeatCount = Math.max(MIN_REPEAT_COUNT, Math.min(MAX_REPEAT_COUNT, repeatCount));
             windowSeconds = Math.max(MIN_WINDOW_SECONDS, Math.min(MAX_WINDOW_SECONDS, windowSeconds));
             cooldownSeconds = Math.max(0, Math.min(MAX_COOLDOWN_SECONDS, cooldownSeconds));
-            escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+            if (escalationSteps != null && !escalationSteps.isEmpty()) {
+                escalationSteps = List.copyOf(escalationSteps);
+                escalation = escalationSteps.stream().map(EscalationStep::action).toList();
+            } else {
+                escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+                escalationSteps = EscalationStep.fromActions(escalation);
+            }
             escalationWindowMinutes = Math.max(MIN_ESCALATION_WINDOW_MINUTES,
                     Math.min(MAX_ESCALATION_WINDOW_MINUTES, escalationWindowMinutes));
             Objects.requireNonNull(muteDuration, "muteDuration");
@@ -102,6 +111,39 @@ public record MusicSpamConfig(
                 muteDuration = DEFAULT_MUTE_DURATION;
             }
             tags = tags == null ? DEFAULT_TAGS : List.copyOf(tags);
+        }
+
+        public SoundEffects(
+                boolean enabled,
+                double threshold,
+                int repeatCount,
+                int windowSeconds,
+                int cooldownSeconds,
+                List<VoiceAction> escalation,
+                int escalationWindowMinutes,
+                Duration muteDuration,
+                boolean notifyDiscord,
+                List<String> tags) {
+            this(enabled, threshold, repeatCount, windowSeconds, cooldownSeconds, escalation,
+                    escalation == null || escalation.isEmpty()
+                            ? EscalationStep.fromActions(DEFAULT_ESCALATION)
+                            : EscalationStep.fromActions(escalation),
+                    escalationWindowMinutes, muteDuration, notifyDiscord, tags);
+        }
+
+        public static SoundEffects withSteps(
+                boolean enabled,
+                double threshold,
+                int repeatCount,
+                int windowSeconds,
+                int cooldownSeconds,
+                List<EscalationStep> escalationSteps,
+                int escalationWindowMinutes,
+                Duration muteDuration,
+                boolean notifyDiscord,
+                List<String> tags) {
+            return new SoundEffects(enabled, threshold, repeatCount, windowSeconds, cooldownSeconds,
+                    DEFAULT_ESCALATION, escalationSteps, escalationWindowMinutes, muteDuration, notifyDiscord, tags);
         }
 
         public static SoundEffects defaults() {
@@ -119,8 +161,12 @@ public record MusicSpamConfig(
         }
 
         public VoiceAction actionForHit(int hitNumber) {
-            int index = Math.min(Math.max(0, hitNumber - 1), escalation.size() - 1);
-            return escalation.get(index);
+            return stepForHit(hitNumber).action();
+        }
+
+        public EscalationStep stepForHit(int hitNumber) {
+            int index = Math.min(Math.max(0, hitNumber - 1), escalationSteps.size() - 1);
+            return escalationSteps.get(index);
         }
 
         public Duration cooldown() {
@@ -162,7 +208,13 @@ public record MusicSpamConfig(
         detectionWindowSeconds = Math.max(Math.max(MIN_DETECTION_WINDOW_SECONDS, minDurationSeconds),
                 Math.min(MAX_DETECTION_WINDOW_SECONDS, detectionWindowSeconds));
         cooldownSeconds = Math.max(0, Math.min(MAX_COOLDOWN_SECONDS, cooldownSeconds));
-        escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+        if (escalationSteps != null && !escalationSteps.isEmpty()) {
+            escalationSteps = List.copyOf(escalationSteps);
+            escalation = escalationSteps.stream().map(EscalationStep::action).toList();
+        } else {
+            escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+            escalationSteps = EscalationStep.fromActions(escalation);
+        }
         escalationWindowMinutes = Math.max(MIN_ESCALATION_WINDOW_MINUTES,
                 Math.min(MAX_ESCALATION_WINDOW_MINUTES, escalationWindowMinutes));
         Objects.requireNonNull(muteDuration, "muteDuration");
@@ -170,6 +222,42 @@ public record MusicSpamConfig(
             muteDuration = DEFAULT_MUTE_DURATION;
         }
         soundEffects = soundEffects == null ? SoundEffects.defaults() : soundEffects;
+    }
+
+    public MusicSpamConfig(
+            boolean enabled,
+            TaggingModel model,
+            double threshold,
+            int minDurationSeconds,
+            int detectionWindowSeconds,
+            int cooldownSeconds,
+            List<VoiceAction> escalation,
+            int escalationWindowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord,
+            SoundEffects soundEffects) {
+        this(enabled, model, threshold, minDurationSeconds, detectionWindowSeconds, cooldownSeconds, escalation,
+                escalation == null || escalation.isEmpty()
+                        ? EscalationStep.fromActions(DEFAULT_ESCALATION)
+                        : EscalationStep.fromActions(escalation),
+                escalationWindowMinutes, muteDuration, notifyDiscord, soundEffects);
+    }
+
+    public static MusicSpamConfig withSteps(
+            boolean enabled,
+            TaggingModel model,
+            double threshold,
+            int minDurationSeconds,
+            int detectionWindowSeconds,
+            int cooldownSeconds,
+            List<EscalationStep> escalationSteps,
+            int escalationWindowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord,
+            SoundEffects soundEffects) {
+        return new MusicSpamConfig(enabled, model, threshold, minDurationSeconds, detectionWindowSeconds,
+                cooldownSeconds, DEFAULT_ESCALATION, escalationSteps, escalationWindowMinutes,
+                muteDuration, notifyDiscord, soundEffects);
     }
 
     public static MusicSpamConfig defaults() {
@@ -192,8 +280,12 @@ public record MusicSpamConfig(
     }
 
     public VoiceAction actionForHit(int hitNumber) {
-        int index = Math.min(Math.max(0, hitNumber - 1), escalation.size() - 1);
-        return escalation.get(index);
+        return stepForHit(hitNumber).action();
+    }
+
+    public EscalationStep stepForHit(int hitNumber) {
+        int index = Math.min(Math.max(0, hitNumber - 1), escalationSteps.size() - 1);
+        return escalationSteps.get(index);
     }
 
     public Duration cooldown() {

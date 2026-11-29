@@ -185,4 +185,40 @@ class SqliteStorageProviderTest {
         assertEquals(List.of(other, second, reviewed), storage.findReports(false, 10));
         assertEquals(1, storage.countOpenReportsByReporter(alex));
     }
+
+    @Test
+    void categoryScopedMuteCountsAndLegacyDatabaseMigrationWork() throws Exception {
+        UUID player = UUID.randomUUID();
+        storage.saveMute(mute(player, NOW.minusSeconds(30), Duration.ofMinutes(5), "lobby"), "soundboard_spam");
+        storage.saveMute(mute(player, NOW.minusSeconds(20), Duration.ofMinutes(5), "lobby"), "soundboard_spam");
+        storage.saveMute(mute(player, NOW.minusSeconds(10), Duration.ofMinutes(5), "lobby"), "severe");
+
+        assertEquals(3, storage.countMutesInWindow(player, NOW.minusSeconds(60), true));
+        assertEquals(2, storage.countMutesInWindow(player, NOW.minusSeconds(60), true, "soundboard_spam"));
+        assertEquals(1, storage.countMutesInWindow(player, NOW.minusSeconds(60), true, "severe"));
+        assertEquals(0, storage.countMutesInWindow(player, NOW.minusSeconds(60), true, "mic_spam"));
+
+        Path legacyDir = dataDir.resolve("legacy-db");
+        Files.createDirectories(legacyDir);
+        Path legacyMuteDb = legacyDir.resolve("mute_history.db");
+        try (var conn = java.sql.DriverManager.getConnection("jdbc:sqlite:" + legacyMuteDb);
+             var stmt = conn.createStatement()) {
+            stmt.execute("""
+                    CREATE TABLE vw_mutes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        player_id TEXT NOT NULL,
+                        player_name TEXT NOT NULL,
+                        reason TEXT NOT NULL,
+                        moderator TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER,
+                        active INTEGER NOT NULL DEFAULT 1,
+                        server_id TEXT NOT NULL
+                    )""");
+        }
+        try (SqliteStorageProvider migrated = new SqliteStorageProvider(StorageConfig.sqlite(legacyDir, "lobby"))) {
+            migrated.saveMute(mute(player, NOW, Duration.ofMinutes(5), "lobby"), "mic_spam");
+            assertEquals(1, migrated.countMutesInWindow(player, NOW.minusSeconds(10), true, "mic_spam"));
+        }
+    }
 }

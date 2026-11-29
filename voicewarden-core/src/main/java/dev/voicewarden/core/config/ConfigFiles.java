@@ -16,6 +16,7 @@ public final class ConfigFiles {
 
     public static final Set<String> CONFIG_USER_OWNED_PATHS = Set.of(
             "mute_ladder.tiers",
+            "mute_ladder.overrides",
             "commands.keyword_commands");
 
     private static final String DEFAULT_CONFIG_TEMPLATE = resource(DEFAULT_CONFIG_RESOURCE);

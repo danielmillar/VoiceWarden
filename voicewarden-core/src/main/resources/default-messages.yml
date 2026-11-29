@@ -186,4 +186,5 @@ commands:
     - " <primary>|</primary> <accent>/vw debug (player)</accent><dim> · </dim><muted>live pipeline state for a player"
     - " <primary>|</primary> <accent>/vw consent (player) [reset]</accent><dim> · </dim><muted>check or reset a player's voice consent"
     - " <primary>|</primary> <accent>/vw updatecheck</accent><dim> · </dim><muted>check for a new release"
+    - " <primary>|</primary> <accent>/vw update</accent><dim> · </dim><muted>stage the latest release for the next restart"
     - ""

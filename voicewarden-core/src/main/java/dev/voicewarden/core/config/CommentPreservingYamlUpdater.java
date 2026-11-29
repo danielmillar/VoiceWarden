@@ -27,18 +27,24 @@ public final class CommentPreservingYamlUpdater {
 
     private final String versionKey;
     private final Set<String> userOwnedPaths;
+    private final List<ConfigMigration> migrations;
 
     public CommentPreservingYamlUpdater(String versionKey, Set<String> userOwnedPaths) {
+        this(versionKey, userOwnedPaths, List.of());
+    }
+
+    public CommentPreservingYamlUpdater(String versionKey, Set<String> userOwnedPaths, List<ConfigMigration> migrations) {
         this.versionKey = versionKey;
         this.userOwnedPaths = Set.copyOf(userOwnedPaths);
+        this.migrations = List.copyOf(Objects.requireNonNull(migrations, "migrations"));
     }
 
     public static CommentPreservingYamlUpdater forConfig() {
-        return new CommentPreservingYamlUpdater(DEFAULT_VERSION_KEY, ConfigFiles.CONFIG_USER_OWNED_PATHS);
+        return new CommentPreservingYamlUpdater(DEFAULT_VERSION_KEY, ConfigFiles.CONFIG_USER_OWNED_PATHS, ConfigMigrations.config());
     }
 
     public static CommentPreservingYamlUpdater forMessages() {
-        return new CommentPreservingYamlUpdater(DEFAULT_VERSION_KEY, Set.of());
+        return new CommentPreservingYamlUpdater(DEFAULT_VERSION_KEY, Set.of(), ConfigMigrations.messages());
     }
 
     public YamlUpdateResult merge(String template, String user) {
@@ -56,20 +62,24 @@ public final class CommentPreservingYamlUpdater {
         YamlOutline userOutline = YamlOutline.parse(splitLines(user));
         YamlOutline templateOutline = YamlOutline.parse(splitLines(template));
 
-        List<String> added = new ArrayList<>();
         Indentation indentation = new Indentation(indentStep(userOutline.entries), indentStep(templateOutline.entries));
+        MigrationOutcome migration = runMigrations(userOutline, templateOutline, user, indentation.user());
+
+        List<String> added = new ArrayList<>();
         mergeLevel(userOutline.entries, templateOutline.entries, -1, "", added, true, indentation);
         boolean versionUpdated = updateVersion(userOutline, templateOutline);
-        if (added.isEmpty() && !versionUpdated) {
+        if (!migration.modified() && added.isEmpty() && !versionUpdated) {
             return new YamlUpdateResult(user, false, false, List.of(), false, Optional.empty());
         }
 
         String merged = joinLines(userOutline.emit(), lineSeparator, endsWithNewline);
-        Optional<String> mergedProblem = yamlProblem(merged).or(() -> semanticProblem(user, merged, added));
+        Optional<String> mergedProblem = yamlProblem(merged)
+                .or(() -> semanticProblem(user, merged, added, migration.touchedPaths()));
         if (mergedProblem.isPresent()) {
             return YamlUpdateResult.skipped(user, "the merged file would not be safe to write: " + mergedProblem.get());
         }
-        return new YamlUpdateResult(merged, false, true, added, versionUpdated, Optional.empty());
+        return new YamlUpdateResult(merged, false, true, added, versionUpdated,
+                migration.notes(), Optional.empty(), Optional.empty());
     }
 
     public YamlUpdateResult update(Path file, String template) {
@@ -81,6 +91,13 @@ public final class CommentPreservingYamlUpdater {
             String existing = Files.readString(file, StandardCharsets.UTF_8);
             YamlUpdateResult result = merge(template, existing);
             if (result.changed()) {
+                if (result.migrated()) {
+                    Path backup = backupFile(file, existing);
+                    if (Files.notExists(backup)) {
+                        writeAtomically(backup, existing);
+                    }
+                    result = result.withBackup(backup);
+                }
                 writeAtomically(file, result.content());
             }
             return result;
@@ -295,13 +312,74 @@ public final class CommentPreservingYamlUpdater {
         }
     }
 
-    private Optional<String> semanticProblem(String user, String merged, List<String> added) {
+    private record MigrationOutcome(boolean modified, Set<String> touchedPaths, List<String> notes) {
+        static final MigrationOutcome NONE = new MigrationOutcome(false, Set.of(), List.of());
+    }
+
+    private MigrationOutcome runMigrations(YamlOutline userOutline, YamlOutline templateOutline, String userText, int userIndentStep) {
+        if (migrations.isEmpty() || versionKey == null) {
+            return MigrationOutcome.NONE;
+        }
+        int userVersion = versionNumber(userOutline);
+        int templateVersion = versionNumber(templateOutline);
+        if (userVersion >= templateVersion) {
+            return MigrationOutcome.NONE;
+        }
+        MigrationContext context = new MigrationContext(userOutline, loadMap(userText), userIndentStep);
+        int currentVersion = userVersion;
+        boolean needsRefresh = false;
+        for (ConfigMigration migration : migrations) {
+            if (currentVersion <= migration.fromVersion() && migration.toVersion() <= templateVersion) {
+                if (needsRefresh) {
+                    String intermediate = joinLines(userOutline.emit(), "\n", true);
+                    if (yamlProblem(intermediate).isEmpty()) {
+                        context.refreshParsedTree(loadMap(intermediate));
+                    }
+                    needsRefresh = false;
+                }
+                int notesBefore = context.notes().size();
+                boolean modifiedBefore = context.isModified();
+                migration.migrate(context);
+                if (context.isModified() && !modifiedBefore) {
+                    needsRefresh = true;
+                } else if (context.isModified()) {
+                    needsRefresh = true;
+                }
+                if (context.isModified() && context.notes().size() == notesBefore) {
+                    context.note("migrated schema from v" + migration.fromVersion() + " to v" + migration.toVersion());
+                }
+                currentVersion = migration.toVersion();
+            }
+        }
+        return new MigrationOutcome(context.isModified(), context.touchedPaths(), context.notes());
+    }
+
+    private int versionNumber(YamlOutline outline) {
+        if (versionKey == null) {
+            return 0;
+        }
+        int index = indexOf(outline.entries, versionKey);
+        if (index < 0) {
+            return 0;
+        }
+        return number(outline.entries.get(index).inlineValue()).map(BigDecimal::intValue).orElse(0);
+    }
+
+    private Path backupFile(Path file, String existing) {
+        YamlOutline outline = YamlOutline.parse(splitLines(existing));
+        int version = versionNumber(outline);
+        return file.resolveSibling(file.getFileName() + ".v" + version + ".bak");
+    }
+
+    private Optional<String> semanticProblem(String user, String merged, List<String> added, Set<String> touchedPaths) {
         Map<String, Object> before = new LinkedHashMap<>();
         Map<String, Object> after = new LinkedHashMap<>();
         flatten("", loadMap(user), before);
         flatten("", loadMap(merged), after);
         for (Map.Entry<String, Object> leaf : before.entrySet()) {
-            if (leaf.getValue() != null && !leaf.getKey().equals(versionKey)
+            if (leaf.getValue() != null
+                    && !leaf.getKey().equals(versionKey)
+                    && !isTouched(leaf.getKey(), touchedPaths)
                     && !Objects.equals(leaf.getValue(), after.get(leaf.getKey()))) {
                 return Optional.of("the existing value of " + leaf.getKey() + " would change");
             }
@@ -313,6 +391,15 @@ public final class CommentPreservingYamlUpdater {
             }
         }
         return Optional.empty();
+    }
+
+    private static boolean isTouched(String path, Set<String> touchedPaths) {
+        for (String touched : touchedPaths) {
+            if (path.equals(touched) || path.startsWith(touched + ".")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Map<?, ?> loadMap(String text) {

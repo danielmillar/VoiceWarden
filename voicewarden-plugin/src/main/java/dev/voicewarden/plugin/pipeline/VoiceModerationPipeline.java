@@ -27,12 +27,17 @@ import dev.voicewarden.core.ipc.EngineResultListener;
 import dev.voicewarden.core.ipc.EngineSupervisorListener;
 import dev.voicewarden.core.ipc.IpcMessage;
 import dev.voicewarden.core.moderation.ConversationLine;
+import dev.voicewarden.core.moderation.CustomCommandPlanner;
 import dev.voicewarden.core.moderation.Detection;
 import dev.voicewarden.core.moderation.DetectionPhase;
 import dev.voicewarden.core.moderation.DurationParser;
+import dev.voicewarden.core.moderation.EscalationStep;
 import dev.voicewarden.core.moderation.MatchedWord;
 import dev.voicewarden.core.moderation.ModerationDecision;
 import dev.voicewarden.core.moderation.ModerationEngine;
+import dev.voicewarden.core.moderation.MuteLadder;
+import dev.voicewarden.core.moderation.MuteLadderSettings;
+import dev.voicewarden.core.moderation.ViolationCategory;
 import dev.voicewarden.core.moderation.TranscriptBuffer;
 import dev.voicewarden.core.moderation.TranscriptEntry;
 import dev.voicewarden.core.wordlist.WordMatch;
@@ -790,28 +795,63 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         UUID playerId = event.playerId();
         String playerName = nameOf(playerId);
         int hitNumber = recordAbuseHit(category, playerId, currentSettings);
-        VoiceAction action = actionForHit(category, hitNumber, currentSettings);
+        EscalationStep step = stepForHit(category, hitNumber, currentSettings);
+        VoiceAction action = step.action();
+        ViolationCategory violationCategory = ViolationCategory.of(event.kind());
         flagCount.incrementAndGet();
         actionCount.incrementAndGet();
         MessageKey alertKey = alertKeyFor(category);
         Map<String, String> values = alertValuesFor(event, category, playerName, action);
         alertStaff(alertKey, values);
         logger.info(messages.plain(alertKey, values).replaceAll("\\s+", " ").trim());
-        switch (action) {
-            case REPORT -> {
-            }
-            case WARN -> tellPlayer(playerId, warningKeyFor(category), Map.of("player", playerName));
-            case MUTE -> {
-                audioSpamHits.remove(playerId);
-                lastAudioAction.remove(playerId);
-                autoMute(playerId, playerName, muteDurationFor(category, currentSettings),
-                        muteReasonFor(category), "", event.pcm16k(), current, List.of());
+        if (step.isCommand()) {
+            String expanded = CustomCommandPlanner.interpolate(
+                    step.commandTemplate().orElseThrow(),
+                    playerName,
+                    "",
+                    "",
+                    muteReasonFor(category),
+                    violationCategory.configKey());
+            scheduler.runGlobal(() -> {
+                try {
+                    consoleCommand.accept(expanded);
+                } catch (RuntimeException e) {
+                    logger.log(Level.WARNING, "Custom command failed: " + expanded, e);
+                }
+            });
+        } else {
+            switch (action) {
+                case REPORT -> {
+                }
+                case WARN -> tellPlayer(playerId, warningKeyFor(category), Map.of("player", playerName));
+                case MUTE -> {
+                    if (hitNumber >= stepCount(category, currentSettings)) {
+                        audioSpamHits.remove(playerId);
+                    }
+                    lastAudioAction.remove(playerId);
+                    Duration duration = resolveAudioMuteDuration(step, violationCategory, playerId, current);
+                    autoMute(playerId, playerName, duration, muteReasonFor(category), violationCategory.configKey(),
+                            "", event.pcm16k(), current, List.of());
+                }
             }
         }
         if (notifyDiscordFor(category, currentSettings)) {
             send(current.discord().sendMicSpam(MicSpamWebhookPayload.of(event, playerName, action, clock.instant())),
                     event.kind().label());
         }
+    }
+
+    private @Nullable Duration resolveAudioMuteDuration(
+            EscalationStep step, ViolationCategory category, UUID playerId, Services current) {
+        if (step.customDuration()) {
+            return step.duration();
+        }
+        MuteLadder ladder = current.moderation().ladder();
+        Instant now = clock.instant();
+        String scopeCategory = ladder.scope() == MuteLadderSettings.Scope.CATEGORY ? category.configKey() : null;
+        int priorMutes = current.moderation().strikes()
+                .mutesSince(playerId, ladder.ladderWindowStart(category, now), scopeCategory);
+        return ladder.resolveDuration(category, priorMutes).orElse(null);
     }
 
     private Map<String, String> alertValuesFor(
@@ -910,21 +950,21 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         };
     }
 
-    private static VoiceAction actionForHit(AbuseCategory category, int hitNumber, Settings current) {
+    private static EscalationStep stepForHit(AbuseCategory category, int hitNumber, Settings current) {
         return switch (category) {
-            case MIC_SPAM -> current.micSpam().actionForHit(hitNumber);
-            case SOUNDBOARD -> current.soundboardSpam().actionForHit(hitNumber);
-            case MUSIC -> current.musicSpam().actionForHit(hitNumber);
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().actionForHit(hitNumber);
+            case MIC_SPAM -> current.micSpam().stepForHit(hitNumber);
+            case SOUNDBOARD -> current.soundboardSpam().stepForHit(hitNumber);
+            case MUSIC -> current.musicSpam().stepForHit(hitNumber);
+            case SOUND_EFFECT -> current.musicSpam().soundEffects().stepForHit(hitNumber);
         };
     }
 
-    private static Duration muteDurationFor(AbuseCategory category, Settings current) {
+    private static int stepCount(AbuseCategory category, Settings current) {
         return switch (category) {
-            case MIC_SPAM -> current.micSpam().muteDuration();
-            case SOUNDBOARD -> current.soundboardSpam().muteDuration();
-            case MUSIC -> current.musicSpam().muteDuration();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().muteDuration();
+            case MIC_SPAM -> current.micSpam().escalationSteps().size();
+            case SOUNDBOARD -> current.soundboardSpam().escalationSteps().size();
+            case MUSIC -> current.musicSpam().escalationSteps().size();
+            case SOUND_EFFECT -> current.musicSpam().soundEffects().escalationSteps().size();
         };
     }
 
@@ -1331,8 +1371,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     private void mute(Hit hit, ModerationDecision decision, Services current, List<ConversationLine> context) {
         Detection detection = decision.detection();
         short[] pcm = hit.pcm().length > 0 ? hit.pcm() : audioFor(hit.key());
+        String category = decision.severity().map(severity -> ViolationCategory.of(severity).configKey()).orElse(null);
         autoMute(detection.playerId(), detection.playerName(), decision.muteDuration().orElse(null), AUTO_MUTE_REASON,
-                detection.transcript(), pcm, current, context);
+                category, detection.transcript(), pcm, current, context);
     }
 
     private void autoMute(
@@ -1340,11 +1381,12 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             String playerName,
             @Nullable Duration duration,
             String reason,
+            @Nullable String category,
             String transcript,
             short[] pcm,
             Services current,
             List<ConversationLine> context) {
-        mutes.mutePlayer(playerId, playerName, duration, reason, AUTO_MODERATOR, true)
+        mutes.mutePlayer(playerId, playerName, duration, reason, AUTO_MODERATOR, true, category)
                 .whenComplete((record, error) -> {
                     if (record != null) {
                         sendMuteWebhook(current, record, transcript, pcm, context);

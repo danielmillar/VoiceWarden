@@ -19,7 +19,7 @@ public final class CustomCommandPlanner {
 
     public static final int MAX_PLACEHOLDER_LENGTH = 256;
 
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{(player|words|transcript)}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\{(player|words|transcript|reason|category)}");
     private static final Pattern UNSAFE = Pattern.compile("[\\p{Cntrl}\\p{Zl}\\p{Zp}]+");
     private static final Pattern SPACES = Pattern.compile(" {2,}");
 
@@ -91,12 +91,19 @@ public final class CustomCommandPlanner {
     }
 
     public static String interpolate(String template, String player, String words, String transcript) {
+        return interpolate(template, player, words, transcript, "", "");
+    }
+
+    public static String interpolate(
+            String template, String player, String words, String transcript, String reason, String category) {
         Matcher matcher = PLACEHOLDER.matcher(template);
         StringBuilder out = new StringBuilder();
         while (matcher.find()) {
             String value = switch (matcher.group(1)) {
                 case "player" -> player;
                 case "words" -> words;
+                case "reason" -> reason;
+                case "category" -> category;
                 default -> transcript;
             };
             matcher.appendReplacement(out, Matcher.quoteReplacement(sanitize(value)));

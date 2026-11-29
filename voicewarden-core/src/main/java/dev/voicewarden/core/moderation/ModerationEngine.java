@@ -44,6 +44,10 @@ public final class ModerationEngine {
         return settings;
     }
 
+    public MuteLadder ladder() {
+        return ladder;
+    }
+
     public StrikeTracker strikes() {
         return tracker;
     }
@@ -118,14 +122,34 @@ public final class ModerationEngine {
                     ? tracker.recordStrike(playerId, detection.playerName(), severity, words, detection.transcript(), now)
                     : tracker.strikesInWindow(playerId, now);
         }
-        Optional<VoiceAction> action = settings.actionFor(severity, strikes);
+        Optional<EscalationStep> step = settings.stepFor(severity, strikes);
+        Optional<VoiceAction> action = step.map(EscalationStep::action);
         tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.confirmed(severity, action), now);
 
+        ViolationCategory category = ViolationCategory.of(severity);
         CustomCommandPlan plan = commands.plan(playerId, detection.playerName(), words, detection.transcript(), action, !escalation);
+        if (step.isPresent() && step.get().isCommand()) {
+            String expanded = CustomCommandPlanner.interpolate(
+                    step.get().commandTemplate().orElseThrow(),
+                    detection.playerName(),
+                    String.join(", ", words),
+                    detection.transcript(),
+                    "Voice moderation",
+                    category.configKey());
+            plan = plan.withExtraCommand(expanded);
+        }
         boolean isMute = action.orElse(null) == VoiceAction.MUTE;
-        Optional<Duration> muteDuration = isMute
-                ? Optional.of(ladder.durationFor(tracker.mutesSince(playerId, ladder.ladderWindowStart(now))))
-                : Optional.empty();
+        Optional<Duration> muteDuration = Optional.empty();
+        if (isMute) {
+            EscalationStep muteStep = step.orElseThrow();
+            if (muteStep.customDuration()) {
+                muteDuration = muteStep.customMuteDuration();
+            } else {
+                String scopeCategory = ladder.scope() == MuteLadderSettings.Scope.CATEGORY ? category.configKey() : null;
+                int priorMutes = tracker.mutesSince(playerId, ladder.ladderWindowStart(category, now), scopeCategory);
+                muteDuration = ladder.resolveDuration(category, priorMutes);
+            }
+        }
         return new ModerationDecision(
                 ModerationDecision.Outcome.ACTED,
                 detection,

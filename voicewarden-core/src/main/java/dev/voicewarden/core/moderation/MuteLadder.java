@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 
 public final class MuteLadder {
 
@@ -17,17 +18,37 @@ public final class MuteLadder {
         return settings;
     }
 
+    public MuteLadderSettings.Scope scope() {
+        return settings.scope();
+    }
+
     public Instant ladderWindowStart(Instant now) {
         return now.minus(settings.resetAfter());
     }
 
+    public Instant ladderWindowStart(ViolationCategory category, Instant now) {
+        return now.minus(settings.forCategory(category).resetAfter());
+    }
+
     public Duration durationFor(int priorMutes) {
-        if (!settings.enabled() || settings.tiers().isEmpty()) {
-            return settings.fallbackDuration();
+        return resolveDuration(null, priorMutes).orElse(settings.fallbackDuration());
+    }
+
+    public Optional<Duration> resolveDuration(ViolationCategory category, int priorMutes) {
+        MuteLadderSettings effective = settings.forCategory(category);
+        if (!effective.enabled() || effective.tiers().isEmpty()) {
+            return Optional.of(effective.fallbackDuration());
         }
         int tier = Math.max(0, priorMutes) + 1;
-        Map.Entry<Integer, Duration> entry = settings.tiers().floorEntry(tier);
-        Duration duration = entry != null ? entry.getValue() : settings.tiers().firstEntry().getValue();
-        return duration.compareTo(settings.maxTierDuration()) > 0 ? settings.maxTierDuration() : duration;
+        Map.Entry<Integer, Optional<Duration>> entry = effective.tiers().floorEntry(tier);
+        Optional<Duration> selected = entry != null ? entry.getValue() : effective.tiers().firstEntry().getValue();
+        Duration max = effective.maxTierDuration();
+        if (max == null) {
+            return selected;
+        }
+        if (selected.isEmpty()) {
+            return Optional.of(max);
+        }
+        return Optional.of(selected.get().compareTo(max) > 0 ? max : selected.get());
     }
 }

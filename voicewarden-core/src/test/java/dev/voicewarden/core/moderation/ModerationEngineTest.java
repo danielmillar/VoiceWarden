@@ -457,4 +457,63 @@ class ModerationEngineTest {
         assertEquals(1, finalPass.strikeCount());
         assertEquals(1, persistence.countRecentStrikes(PLAYER, NOW.minusSeconds(1)));
     }
+
+    @Test
+    void categoryScopedLadderCountsOnlySameCategoryMutesAndAppliesOverrides() {
+        MuteLadderSettings.Override severeOverride = new MuteLadderSettings.Override(
+                true,
+                new java.util.TreeMap<>(Map.of(
+                        1, Optional.of(Duration.ofHours(1)),
+                        2, Optional.empty())),
+                true,
+                null,
+                Duration.ofDays(30),
+                null);
+        MuteLadderSettings settings = new MuteLadderSettings(
+                true,
+                MuteLadderSettings.Scope.CATEGORY,
+                MuteLadderSettings.toOptionalTiers(Map.of(1, Duration.ofMinutes(5), 2, Duration.ofMinutes(15))),
+                Duration.ofHours(24),
+                Duration.ofDays(30),
+                Duration.ofMinutes(60),
+                Map.of(ViolationCategory.SEVERE, severeOverride));
+        ModerationEngine engine = ModerationEngine.create(
+                new ModerationSettings(2, Duration.ofMinutes(10), Map.of(
+                        FlagSeverity.MILD, List.of(VoiceAction.REPORT),
+                        FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
+                        FlagSeverity.SEVERE, List.of(VoiceAction.MUTE)), true, true, true),
+                settings, CustomCommandSettings.none(), persistence);
+
+        persistence.recordMute(PLAYER, NOW.minus(Duration.ofHours(2)), ViolationCategory.SOUNDBOARD_SPAM.configKey());
+        ModerationDecision firstSevere = engine.evaluate(confirmed("s1", DetectionPhase.FINAL, severe("slur")), NOW);
+        assertEquals(Optional.of(Duration.ofHours(1)), firstSevere.muteDuration());
+
+        persistence.recordMute(PLAYER, NOW, ViolationCategory.SEVERE.configKey());
+        ModerationDecision secondSevere = engine.evaluate(confirmed("s2", DetectionPhase.FINAL, severe("slur")), NOW.plusSeconds(10));
+        assertEquals(Optional.empty(), secondSevere.muteDuration(), "tier 2 severe override is permanent");
+    }
+
+    @Test
+    void inlineMuteDurationAndCommandEscalationStepsAreHonoured() {
+        ModerationSettings settings = ModerationSettings.withSteps(
+                2,
+                Duration.ofMinutes(10),
+                Map.of(
+                        FlagSeverity.MILD, List.of(EscalationStep.command("kick {player} {category}")),
+                        FlagSeverity.MODERATE, List.of(EscalationStep.muteFor(Duration.ofMinutes(12)), EscalationStep.muteFor(null)),
+                        FlagSeverity.SEVERE, List.of(EscalationStep.mute())),
+                true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
+
+        ModerationDecision timed = engine.evaluate(confirmed("m1", DetectionPhase.FINAL, moderate("cunt")), NOW);
+        assertTrue(timed.mute());
+        assertEquals(Optional.of(Duration.ofMinutes(12)), timed.muteDuration());
+
+        ModerationDecision perm = engine.evaluate(confirmed("m2", DetectionPhase.FINAL, moderate("cunt")), NOW.plusSeconds(1));
+        assertTrue(perm.mute());
+        assertEquals(Optional.empty(), perm.muteDuration());
+
+        ModerationDecision cmd = engine.evaluate(confirmed("c1", DetectionPhase.FINAL, mild("damn")), NOW.plusSeconds(2));
+        assertEquals(List.of("kick Steve mild"), cmd.commandPlan().commands());
+    }
 }

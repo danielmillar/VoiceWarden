@@ -9,6 +9,7 @@ import dev.voicewarden.core.wordlist.RuleMatcher;
 import dev.voicewarden.plugin.consent.ConsentManager;
 import dev.voicewarden.plugin.mute.NativeMuteService;
 import dev.voicewarden.plugin.pipeline.VoiceModerationPipeline;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -67,6 +68,10 @@ public interface AdminRuntime {
     Duration defaultMuteDuration();
 
     UpdateChecker updates();
+
+    default Path updateFolder() {
+        return Path.of("plugins", "update");
+    }
 
     ConsentManager consent();
 

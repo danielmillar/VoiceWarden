@@ -118,6 +118,10 @@ public final class StrikeTracker {
         return persistence.countRecentMutes(playerId, since);
     }
 
+    public int mutesSince(UUID playerId, Instant since, String category) {
+        return persistence.countRecentMutes(playerId, since, category);
+    }
+
     public void pardon(UUID playerId) {
         persistence.pardonStrikes(playerId);
     }

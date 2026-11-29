@@ -34,7 +34,7 @@ class ConfigLoaderTest {
     void defaultConfigMatchesThePlan() {
         VoiceWardenConfig config = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value();
 
-        assertEquals(3, config.configVersion());
+        assertEquals(4, config.configVersion());
         assertEquals("server-1", config.serverId());
         assertEquals(VoiceWardenConfig.VoiceBackend.AUTO, config.voiceBackend());
         assertTrue(config.monitorGroups());
@@ -76,7 +76,8 @@ class ConfigLoaderTest {
 
         MuteLadderSettings ladder = config.muteLadder();
         assertTrue(ladder.enabled());
-        assertEquals(new TreeMap<>(Map.of(
+        assertEquals(MuteLadderSettings.Scope.CATEGORY, ladder.scope());
+        assertEquals(MuteLadderSettings.toOptionalTiers(Map.of(
                 1, Duration.ofMinutes(5),
                 2, Duration.ofMinutes(15),
                 3, Duration.ofMinutes(30),
@@ -85,6 +86,7 @@ class ConfigLoaderTest {
         assertEquals(Duration.ofHours(24), ladder.maxTierDuration());
         assertEquals(Duration.ofDays(30), ladder.resetAfter());
         assertEquals(Duration.ofMinutes(60), ladder.fallbackDuration());
+        assertEquals(Map.of(), ladder.overrides());
 
         MutesConfig mutes = config.mutes();
         assertEquals(MutesConfig.Enforcement.NATIVE, mutes.enforcement());
@@ -128,6 +130,7 @@ class ConfigLoaderTest {
                 config.storage());
         assertTrue(config.placeholderApiEnabled());
         assertTrue(config.updateCheckEnabled());
+        assertFalse(config.autoUpdateEnabled());
 
         assertEquals(Duration.ofMinutes(10), config.moderationSettings().window());
         assertTrue(config.moderationSettings().requireConfirmation());
@@ -211,7 +214,7 @@ class ConfigLoaderTest {
         int start = template.indexOf("  # Catches mic spam");
         int end = template.indexOf("\n\n", start) + 1;
         String beforeMicSpam = template.substring(0, start) + template.substring(end);
-        assertFalse(beforeMicSpam.contains("mic_spam"));
+        assertFalse(beforeMicSpam.contains("  mic_spam:"));
 
         YamlUpdateResult result = CommentPreservingYamlUpdater.forConfig().merge(template, beforeMicSpam);
 
@@ -269,7 +272,7 @@ class ConfigLoaderTest {
                     1: "2m"
                     two: "5m"
                     3: "soon"
-                  max_tier_duration: perm
+                  max_tier_duration: "not-a-duration"
                 storage:
                   type: postgres
                 """);
@@ -279,11 +282,66 @@ class ConfigLoaderTest {
         assertEquals(19, config.engine().nicePriority());
         assertEquals(1, config.moderation().flagThreshold());
         assertEquals(List.of(VoiceAction.REPORT), config.moderation().escalation().get(FlagSeverity.MILD));
-        assertEquals(new TreeMap<>(Map.of(1, Duration.ofMinutes(2))), config.muteLadder().tiers());
+        assertEquals(new TreeMap<>(Map.of(1, java.util.Optional.of(Duration.ofMinutes(2)))), config.muteLadder().tiers());
         assertEquals(Duration.ofHours(24), config.muteLadder().maxTierDuration());
         assertEquals(StorageConfig.Type.SQLITE, config.storage().type());
         assertEquals(9, result.warnings().size(), String.join("\n", result.warnings()));
         assertTrue(result.warnings().stream().allMatch(warning -> warning.startsWith("config.yml: ")));
+    }
+
+    @Test
+    void perViolationMuteLadderOverridesAndInlineEscalationStepsLoadCleanly() {
+        ConfigLoadResult<VoiceWardenConfig> result = ConfigLoader.loadConfig("""
+                moderation:
+                  escalation:
+                    moderate: [warn, "mute:10m", "cmd:kick {player} profanity"]
+                    severe: ["mute:1h", "mute:permanent"]
+                audio:
+                  soundboard_spam:
+                    escalation: [warn, "mute:5m", "mute:30m"]
+                mute_ladder:
+                  scope: SHARED
+                  max_tier_duration: permanent
+                  overrides:
+                    severe:
+                      tiers:
+                        1: "1h"
+                        2: "permanent"
+                      max_tier_duration: "permanent"
+                      reset_after_days: 90
+                    soundboard_spam:
+                      tiers:
+                        1: "2m"
+                        2: "10m"
+                      reset_after_days: 7
+                """);
+        assertEquals(List.of(), result.warnings());
+        VoiceWardenConfig config = result.value();
+        assertEquals(dev.voicewarden.core.moderation.MuteLadderSettings.Scope.SHARED, config.muteLadder().scope());
+        assertEquals(null, config.muteLadder().maxTierDuration());
+
+        var moderateSteps = config.moderation().escalationSteps().get(FlagSeverity.MODERATE);
+        assertEquals(3, moderateSteps.size());
+        assertEquals(Duration.ofMinutes(10), moderateSteps.get(1).duration());
+        assertTrue(moderateSteps.get(2).isCommand());
+        assertEquals("kick {player} profanity", moderateSteps.get(2).command());
+
+        var severeSteps = config.moderation().escalationSteps().get(FlagSeverity.SEVERE);
+        assertTrue(severeSteps.get(1).isPermanentMute());
+
+        var sbSteps = config.audio().soundboardSpam().escalationSteps();
+        assertEquals(Duration.ofMinutes(5), sbSteps.get(1).duration());
+        assertEquals(Duration.ofMinutes(30), sbSteps.get(2).duration());
+
+        var ladder = new dev.voicewarden.core.moderation.MuteLadder(config.muteLadder());
+        assertEquals(java.util.Optional.of(Duration.ofHours(1)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SEVERE, 0));
+        assertEquals(java.util.Optional.empty(),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SEVERE, 1));
+        assertEquals(java.util.Optional.of(Duration.ofMinutes(2)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM, 0));
+        assertEquals(java.util.Optional.of(Duration.ofMinutes(10)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM, 1));
     }
 
     @Test

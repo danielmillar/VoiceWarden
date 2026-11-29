@@ -10,6 +10,10 @@ public interface StorageProvider extends AutoCloseable {
 
     void saveMute(VoiceMuteRecord mute);
 
+    default void saveMute(VoiceMuteRecord mute, String category) {
+        saveMute(mute);
+    }
+
     int deactivateActiveMutes(UUID playerId);
 
     Optional<VoiceMuteRecord> findActiveMute(UUID playerId, Instant now);
@@ -19,6 +23,10 @@ public interface StorageProvider extends AutoCloseable {
     List<VoiceMuteRecord> findMuteHistory(UUID playerId, int limit);
 
     int countMutesInWindow(UUID playerId, Instant since, boolean networkWide);
+
+    default int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return countMutesInWindow(playerId, since, networkWide);
+    }
 
     StrikeRecord recordStrike(StrikeRecord strike);
 

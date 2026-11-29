@@ -13,5 +13,9 @@ public interface StrikePersistence {
 
     int countRecentMutes(UUID playerId, Instant since);
 
+    default int countRecentMutes(UUID playerId, Instant since, String category) {
+        return countRecentMutes(playerId, since);
+    }
+
     void pardonStrikes(UUID playerId);
 }

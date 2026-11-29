@@ -26,4 +26,11 @@ public record CustomCommandPlan(
     public boolean isEmpty() {
         return commands.isEmpty() && firedKeywords.isEmpty();
     }
+
+    public CustomCommandPlan withExtraCommand(String command) {
+        List<String> combined = new java.util.ArrayList<>(commands.size() + 1);
+        combined.addAll(commands);
+        combined.add(command);
+        return new CustomCommandPlan(combined, firedKeywords, muteCommandsRan, profanityCommandsRan);
+    }
 }

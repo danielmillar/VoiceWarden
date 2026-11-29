@@ -242,6 +242,17 @@ public final class NativeMuteService implements VoiceWardenAPI {
 
     public CompletableFuture<VoiceMuteRecord> mutePlayer(
             UUID playerId, String playerName, @Nullable Duration duration, String reason, String moderator, boolean automatic) {
+        return mutePlayer(playerId, playerName, duration, reason, moderator, automatic, null);
+    }
+
+    public CompletableFuture<VoiceMuteRecord> mutePlayer(
+            UUID playerId,
+            String playerName,
+            @Nullable Duration duration,
+            String reason,
+            String moderator,
+            boolean automatic,
+            @Nullable String category) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(playerName, "playerName");
         Objects.requireNonNull(reason, "reason");
@@ -259,7 +270,7 @@ public final class NativeMuteService implements VoiceWardenAPI {
         events.callAsync(new VoiceMuteEvent(record, automatic));
         return enqueuePlayerOp(playerId, () -> {
             storage.deactivateActiveMutes(playerId);
-            storage.saveMute(record);
+            storage.saveMute(record, category);
             if (mirrorToLuckPerms) {
                 luckPerms.applyAsync(playerId, duration).join();
             }
