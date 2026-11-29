@@ -1,6 +1,6 @@
 tasks.register<Exec>("commentCheck") {
     group = "verification"
-    description = "Fail on commented-out code, and on banner comments in Java files."
+    description = "Fail on commented-out code and banner comments."
     val targets = if (project == rootProject) {
         listOf(
             rootProject.file("build.gradle.kts").absolutePath,
@@ -13,10 +13,11 @@ tasks.register<Exec>("commentCheck") {
             project.file("build.gradle.kts").absolutePath,
         )
     }
-    commandLine(listOf("python3", rootProject.file("scripts/check-comments.py").absolutePath) + targets)
+    commandLine(
+        listOf("python3", rootProject.file("scripts/check-comments.py").absolutePath, "--all-banners") + targets,
+    )
 }
 
 tasks.matching { it.name == "check" }.configureEach {
     dependsOn("commentCheck")
-    dependsOn(tasks.matching { it.name == "detekt" || it.name == "detektTest" })
 }

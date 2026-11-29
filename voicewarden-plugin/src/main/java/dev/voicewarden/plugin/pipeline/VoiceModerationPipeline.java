@@ -1388,7 +1388,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             List<ConversationLine> context) {
         mutes.mutePlayer(playerId, playerName, duration, reason, AUTO_MODERATOR, true, category)
                 .whenComplete((record, error) -> {
-                    if (record != null) {
+                    if (error != null) {
+                        logger.log(Level.WARNING, "Could not voice-mute " + playerName, error);
+                    } else if (record != null) {
                         sendMuteWebhook(current, record, transcript, pcm, context);
                     }
                 });

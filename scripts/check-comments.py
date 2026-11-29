@@ -118,7 +118,7 @@ def _is_code_line(line: str) -> bool:
         r"^(?:if|for|while|switch|when|catch)\s*\(",
         r"^(?:throw|await|yield)\s+\S",
         r"^(?:break|continue)\s*;",
-        r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\s*\(",
+        r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\s*\((?!.*\)\s+[A-Za-z])(?:[^)\n]*$|.*[);{,(]\s*$)",
         r"^[A-Za-z_]\w*\([^)]*\)\s*;?\s*$",
         r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*=[^=]",
         r"^[})\]]",
@@ -126,12 +126,12 @@ def _is_code_line(line: str) -> bool:
     return any(re.match(pattern, line) for pattern in patterns)
 
 
-def findings_in_source(path: str, text: str):
+def findings_in_source(path: str, text: str, all_banners: bool = False):
     """Return (line, message) hits. path is used for the suffix, not read."""
     suffix = Path(path).suffix.lower()
     if suffix not in CODE_SUFFIXES:
         return []
-    banners = suffix not in DETEKT_BANNER_SUFFIXES
+    banners = all_banners or suffix not in DETEKT_BANNER_SUFFIXES
     hits = []
     for line_no, body in _comment_bodies(text, suffix):
         kind = classify(body)
@@ -253,7 +253,7 @@ def _skip_string(text: str, i: int) -> int:
     return i + 1 if i < n and text[i] == quote else i
 
 
-def scan(paths):
+def scan(paths, all_banners: bool = False):
     hits = []
     for raw in paths:
         path = Path(raw)
@@ -265,7 +265,7 @@ def scan(paths):
                 print(f"{file}: cannot read ({exc})", file=sys.stderr)
                 hits.append((str(file), 0, "cannot read"))
                 continue
-            for line, message in findings_in_source(str(file), text):
+            for line, message in findings_in_source(str(file), text, all_banners=all_banners):
                 hits.append((str(file), line, message))
     return hits
 
@@ -284,8 +284,13 @@ def _files(root: Path):
 
 
 def main(argv):
-    paths = argv[1:] or ["src"]
-    hits = scan(paths)
+    args = list(argv[1:])
+    all_banners = False
+    if "--all-banners" in args:
+        all_banners = True
+        args = [arg for arg in args if arg != "--all-banners"]
+    paths = args or ["src"]
+    hits = scan(paths, all_banners=all_banners)
     for path, line, message in hits:
         print(f"{path}:{line}: {message}")
     return 1 if hits else 0

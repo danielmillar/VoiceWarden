@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.shadow)
     alias(libs.plugins.minotaur)
@@ -11,6 +13,8 @@ dependencies {
     compileOnly(libs.paper.api)
     compileOnly(libs.voicechat.api)
     compileOnly(libs.plasmovoice.api)
+    // PlasmoVoice API classes carry @kotlin.Metadata and @kotlin.annotation.* needed by javac -Xlint:all.
+    compileOnly(libs.kotlin.stdlib)
     compileOnly(libs.floodgate.api)
     compileOnly(libs.luckperms.api)
     compileOnly(libs.placeholderapi)
@@ -18,6 +22,7 @@ dependencies {
     testImplementation(libs.paper.api)
     testImplementation(libs.voicechat.api)
     testImplementation(libs.plasmovoice.api)
+    testCompileOnly(libs.kotlin.stdlib)
     testImplementation(libs.floodgate.api)
     testImplementation(libs.luckperms.api)
     testImplementation(libs.placeholderapi)
@@ -48,6 +53,50 @@ tasks.shadowJar {
     relocate("com.google.gson", "dev.voicewarden.libs.gson")
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
     mergeServiceFiles()
+}
+
+val verifyShadowJar by tasks.registering {
+    group = "verification"
+    description = "Verify shaded relocations and bundled engine binary in the plugin jar."
+    dependsOn(tasks.shadowJar)
+    val jarFile = tasks.shadowJar.flatMap { it.archiveFile }
+    inputs.file(jarFile)
+    doLast {
+        val file = jarFile.get().asFile
+        ZipFile(file).use { zip ->
+            val engineEntry = zip.getEntry("META-INF/voicewarden-engine.jar.bin")
+            if (engineEntry == null || engineEntry.size <= 0L) {
+                throw GradleException(
+                    "Shaded plugin jar is missing META-INF/voicewarden-engine.jar.bin. " +
+                        "Keep stageEngineBinary wired into shadowJar in voicewarden-plugin/build.gradle.kts.",
+                )
+            }
+            val names = zip.entries().asSequence().map { it.name }.toList()
+            val relocations = listOf(
+                "com/zaxxer/hikari/" to "dev/voicewarden/libs/hikari/",
+                "io/github/jaredmdobson/" to "dev/voicewarden/libs/concentus/",
+                "com/google/gson/" to "dev/voicewarden/libs/gson/",
+            )
+            for ((original, relocated) in relocations) {
+                if (names.any { it.startsWith(original) }) {
+                    throw GradleException(
+                        "Unrelocated dependency '$original' leaked into ${file.name}. " +
+                            "Relocate it under '$relocated' in voicewarden-plugin/build.gradle.kts so it cannot collide with other plugins.",
+                    )
+                }
+                if (names.none { it.startsWith(relocated) }) {
+                    throw GradleException(
+                        "Expected relocated package '$relocated' is missing from ${file.name}. " +
+                            "Check shadowJar relocation rules in voicewarden-plugin/build.gradle.kts.",
+                    )
+                }
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyShadowJar)
 }
 
 fun csvEnv(name: String) = providers.environmentVariable(name)

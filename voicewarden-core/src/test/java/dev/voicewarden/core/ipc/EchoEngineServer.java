@@ -74,9 +74,13 @@ final class EchoEngineServer implements AutoCloseable {
     }
 
     @Override
-    public void close() throws InterruptedException {
+    public void close() {
         server.close();
         connections.forEach(IpcConnection::close);
-        acceptor.join(2_000);
+        try {
+            acceptor.join(2_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

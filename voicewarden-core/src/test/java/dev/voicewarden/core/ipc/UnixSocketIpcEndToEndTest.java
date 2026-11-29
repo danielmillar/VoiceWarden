@@ -48,7 +48,8 @@ class UnixSocketIpcEndToEndTest extends AbstractIpcEndToEndTest {
     void createsMissingRuntimeDirectoryOwnerOnly() throws Exception {
         Path nested = dir.resolve("run");
         IpcEndpoint endpoint = new IpcEndpoint.Unix(nested.resolve("e.sock"));
-        try (ServerSocketChannel ignored = IpcTransport.bind(endpoint)) {
+        try (ServerSocketChannel bound = IpcTransport.bind(endpoint)) {
+            assertTrue(bound.isOpen());
             assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(nested)));
         }
     }
