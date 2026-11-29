@@ -105,6 +105,7 @@ When upgrading from an older `config.yml`, VoiceWarden runs versioned migrations
 | `/voicewarden discordtest [all\|flag\|mute]` | `/vw` | Send test cards to configured webhooks | `voicewarden.admin` |
 | `/voicewarden test [webhook]` | `/vw` | Run a subsystem self-test | `voicewarden.admin` |
 | `/voicewarden updatecheck` | `/vw` | Check for a newer VoiceWarden release | `voicewarden.admin` |
+| `/voicewarden update` | `/vw` | Download and stage the latest release into `plugins/update/` | `voicewarden.admin` |
 | `/voiceconsent [accept\|deny]` | `/vconsent` | Review or update personal voice consent | Everyone |
 | `/reportvoice [player] [minutes]` | `/rvoice` | Report a player's recent speech and audio clip | `voicewarden.report` (default true) |
 | `/reportinbox [review <id>]` | `/rinbox`, `/vreports` | Browse open reports and mark them reviewed | `voicewarden.report.review` |

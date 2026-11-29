@@ -130,6 +130,7 @@ class ConfigLoaderTest {
                 config.storage());
         assertTrue(config.placeholderApiEnabled());
         assertTrue(config.updateCheckEnabled());
+        assertFalse(config.autoUpdateEnabled());
 
         assertEquals(Duration.ofMinutes(10), config.moderationSettings().window());
         assertTrue(config.moderationSettings().requireConfirmation());

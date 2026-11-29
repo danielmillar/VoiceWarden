@@ -79,7 +79,8 @@ public final class ConfigLoader {
                 commands(reader),
                 storage(reader),
                 reader.bool("placeholder_api.enabled"),
-                reader.bool("update_check.enabled"));
+                reader.bool("update_check.enabled"),
+                reader.bool("update_check.auto_update"));
         return new ConfigLoadResult<>(config, warnings);
     }
 

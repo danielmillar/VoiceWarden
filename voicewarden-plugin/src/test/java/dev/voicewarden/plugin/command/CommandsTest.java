@@ -207,7 +207,7 @@ class CommandsTest {
 
     @Test
     void staffCommandsNeedTheirPermissionOrAdmin() {
-        for (String sub : List.of("reload", "stats", "vcmute", "unvcmute", "pardon", "history", "mutes", "discordtest", "test", "debug", "consent", "updatecheck")) {
+        for (String sub : List.of("reload", "stats", "vcmute", "unvcmute", "pardon", "history", "mutes", "discordtest", "test", "debug", "consent", "updatecheck", "update")) {
             clearInvocations(regular);
             run(regular, sub, "Target");
             assertTrue(last(regular).contains("HOLD UP! You can't do that."), sub);
@@ -383,6 +383,24 @@ class CommandsTest {
     }
 
     @Test
+    void updateStagesLatestReleaseAndReportsOutcome() {
+        when(updates.stageUpdate(any())).thenReturn(CompletableFuture.completedFuture(
+                new UpdateChecker.StageResult(UpdateChecker.StageStatus.STAGED, "1.1.0", "1.2.0", "VoiceWarden-1.2.0.jar", "")));
+        run(console, "update");
+        assertTrue(last(console).contains("STAGED!") && last(console).contains("VoiceWarden-1.2.0.jar"));
+
+        when(updates.stageUpdate(any())).thenReturn(CompletableFuture.completedFuture(
+                new UpdateChecker.StageResult(UpdateChecker.StageStatus.ALREADY_STAGED, "1.1.0", "1.2.0", "VoiceWarden-1.2.0.jar", "")));
+        run(console, "update");
+        assertTrue(last(console).contains("already staged") && last(console).contains("VoiceWarden-1.2.0.jar"));
+
+        when(updates.stageUpdate(any())).thenReturn(CompletableFuture.completedFuture(
+                new UpdateChecker.StageResult(UpdateChecker.StageStatus.FAILED, "1.1.0", "", "", "bad hash")));
+        run(console, "update");
+        assertTrue(last(console).contains("Could not stage the update.") && last(console).contains("bad hash"));
+    }
+
+    @Test
     void reloadReportsSuccessNotesAndFailures() {
         reloadResult = AdminRuntime.ReloadResult.ok(List.of("Restart the server to connect with them."));
         run(console, "reload");
@@ -399,7 +417,7 @@ class CommandsTest {
     void tabCompletionFollowsPermissions() {
         assertEquals(List.of("help"), vw.onTabComplete(regular, command, "vw", new String[] {""}));
         List<String> all = vw.onTabComplete(admin, command, "vw", new String[] {""});
-        assertEquals(13, all.size());
+        assertEquals(14, all.size());
         assertEquals(List.of("debug", "discordtest"), vw.onTabComplete(admin, command, "vw", new String[] {"d"}));
         assertEquals(List.of("reset"), vw.onTabComplete(admin, command, "vw", new String[] {"consent", "Target", ""}));
         assertEquals(List.of("Target"), vw.onTabComplete(admin, command, "vw", new String[] {"vcmute", "ta"}));

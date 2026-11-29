@@ -426,6 +426,8 @@ storage:
 placeholder_api:
   enabled: true
 
-# Check for new VoiceWarden releases on startup.
+# Check for new VoiceWarden releases on startup and every 6 hours.
 update_check:
   enabled: true
+  # Automatically download newer releases into plugins/update/ so Paper installs them on the next restart.
+  auto_update: false

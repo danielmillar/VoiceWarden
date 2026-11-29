@@ -220,13 +220,9 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 SpeakerContextTracker.REFRESH_TICKS, SpeakerContextTracker.REFRESH_TICKS);
 
         updates = new UpdateChecker(UpdateChecker.DEFAULT_RELEASES_URI, version(), UpdateChecker.DEFAULT_TIMEOUT);
-        if (config.updateCheckEnabled()) {
-            updates.check().thenAccept(result -> {
-                if (result.status() == UpdateChecker.Status.UPDATE_AVAILABLE) {
-                    getLogger().info("VoiceWarden " + result.latest() + " is available. You are running " + result.current() + ".");
-                }
-            });
-        }
+        runScheduledUpdateCheck();
+        scheduler.runAsyncFixedRate(this::runScheduledUpdateCheck,
+                UpdateChecker.PERIODIC_CHECK_INTERVAL, UpdateChecker.PERIODIC_CHECK_INTERVAL);
         long initialGen = engineGeneration.incrementAndGet();
         scheduler.runAsync(() -> startEngine(config, true, initialGen));
     }
@@ -418,6 +414,42 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     @Override
     public UpdateChecker updates() {
         return updates;
+    }
+
+    @Override
+    public Path updateFolder() {
+        return getServer().getUpdateFolderFile().toPath();
+    }
+
+    private void runScheduledUpdateCheck() {
+        VoiceWardenConfig current = config;
+        if (current == null || updates == null) {
+            return;
+        }
+        if (current.autoUpdateEnabled()) {
+            updates.stageUpdate(updateFolder()).thenAccept(result -> {
+                switch (result.status()) {
+                    case STAGED -> getLogger().info("VoiceWarden " + result.latest()
+                            + " has been downloaded to plugins/update/" + result.fileName()
+                            + ". Restart the server to apply it.");
+                    case ALREADY_STAGED -> getLogger().info("VoiceWarden " + result.latest()
+                            + " is already staged in plugins/update/" + result.fileName()
+                            + ". Restart the server to apply it.");
+                    case FAILED -> getLogger().warning("Auto-update check failed: " + result.message());
+                    case UP_TO_DATE -> {
+                    }
+                }
+            });
+            return;
+        }
+        if (current.updateCheckEnabled()) {
+            updates.check().thenAccept(result -> {
+                if (result.status() == UpdateChecker.Status.UPDATE_AVAILABLE) {
+                    getLogger().info("VoiceWarden " + result.latest() + " is available. You are running "
+                            + result.current() + ". Run /vw update to stage it.");
+                }
+            });
+        }
     }
 
     @Override

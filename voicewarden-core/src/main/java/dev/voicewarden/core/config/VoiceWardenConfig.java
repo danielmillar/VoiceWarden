@@ -26,7 +26,33 @@ public record VoiceWardenConfig(
         CustomCommandSettings commands,
         StorageConfig storage,
         boolean placeholderApiEnabled,
-        boolean updateCheckEnabled) {
+        boolean updateCheckEnabled,
+        boolean autoUpdateEnabled) {
+
+    public VoiceWardenConfig(
+            int configVersion,
+            String serverId,
+            VoiceBackend voiceBackend,
+            boolean monitorGroups,
+            EngineConfig engine,
+            AudioConfig audio,
+            WordlistConfig wordlist,
+            ModerationConfig moderation,
+            MuteLadderSettings muteLadder,
+            MutesConfig mutes,
+            ConsentConfig consent,
+            TranscriptConfig transcripts,
+            VoiceReportConfig voiceReport,
+            DiscordWebhookConfig discord,
+            DiscordWebhookConfig discordMute,
+            CustomCommandSettings commands,
+            StorageConfig storage,
+            boolean placeholderApiEnabled,
+            boolean updateCheckEnabled) {
+        this(configVersion, serverId, voiceBackend, monitorGroups, engine, audio, wordlist, moderation, muteLadder,
+                mutes, consent, transcripts, voiceReport, discord, discordMute, commands, storage,
+                placeholderApiEnabled, updateCheckEnabled, false);
+    }
 
     public enum VoiceBackend {
         AUTO,
