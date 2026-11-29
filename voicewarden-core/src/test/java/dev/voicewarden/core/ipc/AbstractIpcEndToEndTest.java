@@ -126,6 +126,7 @@ abstract class AbstractIpcEndToEndTest {
     void silentConnectorTimesOutWithoutBlockingOthers() throws Exception {
         startServer(Duration.ofMillis(300));
         try (SocketChannel silent = IpcTransport.connect(server.endpoint())) {
+            assertTrue(silent.isOpen());
             String rejection = server.rejections.poll(5, TimeUnit.SECONDS);
             assertNotNull(rejection);
             assertTrue(rejection.contains("handshake failed"), rejection);

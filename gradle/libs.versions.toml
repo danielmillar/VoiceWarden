@@ -15,10 +15,10 @@ snakeyaml = "2.3"
 gson = "2.12.1"
 commons-compress = "1.27.1"
 slf4j = "2.0.16"
+kotlin-stdlib = "2.1.21"
 junit-bom = "5.11.4"
 mockito = "5.15.2"
 shadow = "8.3.6"
-detekt = "1.23.8"
 minotaur = "2.10.0"
 hangar-publish = "0.1.4"
 
@@ -39,6 +39,7 @@ gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 commons-compress = { module = "org.apache.commons:commons-compress", version.ref = "commons-compress" }
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
+kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin-stdlib" }
 junit-bom = { module = "org.junit:junit-bom", version.ref = "junit-bom" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
 junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }
@@ -47,6 +48,5 @@ mockito-junit-jupiter = { module = "org.mockito:mockito-junit-jupiter", version.
 
 [plugins]
 shadow = { id = "com.gradleup.shadow", version.ref = "shadow" }
-detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }
 minotaur = { id = "com.modrinth.minotaur", version.ref = "minotaur" }
 hangar-publish = { id = "io.papermc.hangar-publish-plugin", version.ref = "hangar-publish" }

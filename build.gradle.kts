@@ -1,6 +1,5 @@
 plugins {
     base
-    alias(libs.plugins.detekt)
     alias(libs.plugins.shadow) apply false
     alias(libs.plugins.minotaur) apply false
     alias(libs.plugins.hangar.publish) apply false
@@ -20,22 +19,6 @@ allprojects {
     }
 }
 
-detekt {
-    buildUponDefaultConfig = false
-    config.setFrom(files("config/detekt/detekt.yml"))
-    source.setFrom(
-        files(
-            "build.gradle.kts",
-            "settings.gradle.kts",
-            "gradle/project-checks.gradle.kts",
-            "voicewarden-api/build.gradle.kts",
-            "voicewarden-core/build.gradle.kts",
-            "voicewarden-engine/build.gradle.kts",
-            "voicewarden-plugin/build.gradle.kts",
-        ),
-    )
-}
-
 apply(from = "gradle/project-checks.gradle.kts")
 
 subprojects {
@@ -50,6 +33,7 @@ subprojects {
     tasks.withType<JavaCompile>().configureEach {
         options.encoding = "UTF-8"
         options.release.set(21)
+        options.compilerArgs.addAll(listOf("-Xlint:all", "-Xlint:-serial", "-Werror"))
     }
 
     tasks.withType<Test>().configureEach {
