@@ -325,8 +325,15 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         String moderator = sender.getName();
         Duration finalDuration = duration;
         mutes.mutePlayer(player.id(), player.name(), duration, reason, moderator, false).whenComplete((record, error) -> {
-            if (record != null) {
-                runtime.discord().sendMute(MuteWebhookPayload.muted(record, null, null, clock.instant()));
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not voice-mute " + player.name(), error);
+            } else if (record != null) {
+                runtime.discord().sendMute(MuteWebhookPayload.muted(record, null, null, clock.instant()))
+                        .whenComplete((ignored, webhookError) -> {
+                            if (webhookError != null) {
+                                logger.log(Level.WARNING, "Could not send Discord mute webhook for " + player.name(), webhookError);
+                            }
+                        });
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_MUTED, Map.of(
@@ -350,8 +357,15 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         }
         String moderator = sender.getName();
         mutes.unmutePlayer(player.id(), moderator).whenComplete((changed, error) -> {
-            if (Boolean.TRUE.equals(changed)) {
-                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()));
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not unmute " + player.name(), error);
+            } else if (Boolean.TRUE.equals(changed)) {
+                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()))
+                        .whenComplete((ignored, webhookError) -> {
+                            if (webhookError != null) {
+                                logger.log(Level.WARNING, "Could not send Discord unmute webhook for " + player.name(), webhookError);
+                            }
+                        });
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_UNMUTED, Map.of("player", player.name(), "staff", moderator));
@@ -375,8 +389,15 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
             }
         });
         mutes.pardonPlayer(player.id(), moderator).whenComplete((changed, error) -> {
-            if (active.isPresent() && error == null) {
-                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()));
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not pardon " + player.name(), error);
+            } else if (active.isPresent()) {
+                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()))
+                        .whenComplete((ignored, webhookError) -> {
+                            if (webhookError != null) {
+                                logger.log(Level.WARNING, "Could not send Discord pardon webhook for " + player.name(), webhookError);
+                            }
+                        });
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_PARDONED, Map.of("player", player.name(), "staff", moderator));

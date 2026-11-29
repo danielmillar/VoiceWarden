@@ -279,6 +279,10 @@ public final class VoiceReportManager {
             found.ifPresent(report -> openBook(viewer, TranscriptBook.build(messages, report.targetName(),
                     TranscriptLine.parseSnapshot(report.transcriptSnapshot()), report.windowMinutes())));
             return found.isPresent();
+        }).whenComplete((ignored, error) -> {
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not load voice report #" + reportId, error);
+            }
         });
     }
 
@@ -310,6 +314,10 @@ public final class VoiceReportManager {
             }
             deliver(viewer, lines);
             return reports;
+        }).whenComplete((ignored, error) -> {
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not load voice report inbox for " + viewer.getName(), error);
+            }
         });
     }
 
@@ -323,6 +331,10 @@ public final class VoiceReportManager {
                 deliver(reviewer, List.of(messages.render(MessageKey.REPORT_INBOX_REVIEWED, Map.of("id", Long.toString(reportId)))));
             }
             return changed;
+        }).whenComplete((ignored, error) -> {
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not mark voice report #" + reportId + " reviewed", error);
+            }
         });
     }
 

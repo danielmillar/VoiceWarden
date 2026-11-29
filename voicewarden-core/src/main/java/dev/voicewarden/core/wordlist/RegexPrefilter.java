@@ -117,8 +117,6 @@ final class RegexPrefilter {
                     if (!optional && next == '@') {
                         at = true;
                     }
-                } else if (isBoundaryOrMeta(next)) {
-                    flushLiteral(literal, literals);
                 } else {
                     flushLiteral(literal, literals);
                 }
@@ -374,11 +372,6 @@ final class RegexPrefilter {
 
     private static boolean isMetaChar(char c) {
         return c == '.' || c == '^' || c == '$' || c == '*' || c == '+' || c == '?' || c == '{' || c == '}' || c == '|';
-    }
-
-    private static boolean isBoundaryOrMeta(char c) {
-        return c == 'b' || c == 'B' || c == 'A' || c == 'Z' || c == 'z' || c == 's' || c == 'S'
-                || c == 'w' || c == 'W' || c == 'D';
     }
 
     private static boolean isAsciiLetter(char c) {

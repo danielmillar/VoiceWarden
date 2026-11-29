@@ -427,7 +427,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             return;
         }
         if (current.autoUpdateEnabled()) {
-            updates.stageUpdate(updateFolder()).thenAccept(result -> {
+            updates.stageUpdate(updateFolder()).whenComplete((result, error) -> {
+                if (error != null || result == null) {
+                    getLogger().log(Level.WARNING, "Auto-update staging failed", error);
+                    return;
+                }
                 switch (result.status()) {
                     case STAGED -> getLogger().info("VoiceWarden " + result.latest()
                             + " has been downloaded to plugins/update/" + result.fileName()
@@ -443,7 +447,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             return;
         }
         if (current.updateCheckEnabled()) {
-            updates.check().thenAccept(result -> {
+            updates.check().whenComplete((result, error) -> {
+                if (error != null || result == null) {
+                    getLogger().log(Level.WARNING, "Update check failed", error);
+                    return;
+                }
                 if (result.status() == UpdateChecker.Status.UPDATE_AVAILABLE) {
                     getLogger().info("VoiceWarden " + result.latest() + " is available. You are running "
                             + result.current() + ". Run /vw update to stage it.");
