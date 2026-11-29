@@ -13,9 +13,12 @@ import java.util.concurrent.locks.ReentrantLock;
 
 public final class InMemoryFallbackStore implements StorageProvider {
 
+    private record StoredMute(VoiceMuteRecord record, String category) {
+    }
+
     private final String serverId;
     private final ReentrantLock lock = new ReentrantLock();
-    private final List<VoiceMuteRecord> mutes = new ArrayList<>();
+    private final List<StoredMute> mutes = new ArrayList<>();
     private final List<StrikeRecord> strikes = new ArrayList<>();
     private final List<VoiceReportRecord> reports = new ArrayList<>();
     private final AtomicLong strikeIds = new AtomicLong();
@@ -27,10 +30,15 @@ public final class InMemoryFallbackStore implements StorageProvider {
 
     @Override
     public void saveMute(VoiceMuteRecord mute) {
+        saveMute(mute, null);
+    }
+
+    @Override
+    public void saveMute(VoiceMuteRecord mute, String category) {
         Objects.requireNonNull(mute, "mute");
         lock.lock();
         try {
-            mutes.add(mute);
+            mutes.add(new StoredMute(mute, category == null || category.isBlank() ? null : category));
         } finally {
             lock.unlock();
         }
@@ -43,9 +51,9 @@ public final class InMemoryFallbackStore implements StorageProvider {
         try {
             int changed = 0;
             for (int i = 0; i < mutes.size(); i++) {
-                VoiceMuteRecord mute = mutes.get(i);
-                if (mute.playerId().equals(playerId) && mute.active()) {
-                    mutes.set(i, mute.withActive(false));
+                StoredMute entry = mutes.get(i);
+                if (entry.record().playerId().equals(playerId) && entry.record().active()) {
+                    mutes.set(i, new StoredMute(entry.record().withActive(false), entry.category()));
                     changed++;
                 }
             }
@@ -62,7 +70,7 @@ public final class InMemoryFallbackStore implements StorageProvider {
         lock.lock();
         try {
             for (int i = mutes.size() - 1; i >= 0; i--) {
-                VoiceMuteRecord mute = mutes.get(i);
+                VoiceMuteRecord mute = mutes.get(i).record();
                 if (mute.playerId().equals(playerId) && mute.isEffectivelyActive(now)) {
                     return Optional.of(mute);
                 }
@@ -80,8 +88,9 @@ public final class InMemoryFallbackStore implements StorageProvider {
         try {
             List<VoiceMuteRecord> active = new ArrayList<>();
             for (int i = mutes.size() - 1; i >= 0; i--) {
-                if (mutes.get(i).isEffectivelyActive(now)) {
-                    active.add(mutes.get(i));
+                VoiceMuteRecord mute = mutes.get(i).record();
+                if (mute.isEffectivelyActive(now)) {
+                    active.add(mute);
                 }
             }
             return active;
@@ -97,8 +106,9 @@ public final class InMemoryFallbackStore implements StorageProvider {
         try {
             List<VoiceMuteRecord> history = new ArrayList<>();
             for (int i = mutes.size() - 1; i >= 0 && history.size() < limit; i--) {
-                if (mutes.get(i).playerId().equals(playerId)) {
-                    history.add(mutes.get(i));
+                VoiceMuteRecord mute = mutes.get(i).record();
+                if (mute.playerId().equals(playerId)) {
+                    history.add(mute);
                 }
             }
             history.sort(Comparator.comparing(VoiceMuteRecord::createdAt).reversed());
@@ -110,14 +120,21 @@ public final class InMemoryFallbackStore implements StorageProvider {
 
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
+        return countMutesInWindow(playerId, since, networkWide, null);
+    }
+
+    @Override
+    public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(since, "since");
+        boolean filterCategory = category != null && !category.isBlank();
         lock.lock();
         try {
             return (int) mutes.stream()
-                    .filter(mute -> mute.playerId().equals(playerId))
-                    .filter(mute -> !mute.createdAt().isBefore(since))
-                    .filter(mute -> networkWide || mute.serverId().equals(serverId))
+                    .filter(entry -> entry.record().playerId().equals(playerId))
+                    .filter(entry -> !entry.record().createdAt().isBefore(since))
+                    .filter(entry -> networkWide || entry.record().serverId().equals(serverId))
+                    .filter(entry -> !filterCategory || category.equals(entry.category()))
                     .count();
         } finally {
             lock.unlock();
@@ -255,7 +272,7 @@ public final class InMemoryFallbackStore implements StorageProvider {
         lock.lock();
         try {
             int before = mutes.size() + strikes.size() + reports.size();
-            mutes.removeIf(mute -> mute.createdAt().isBefore(cutoff) && !mute.isEffectivelyActive(now));
+            mutes.removeIf(mute -> mute.record().createdAt().isBefore(cutoff) && !mute.record().isEffectivelyActive(now));
             strikes.removeIf(strike -> strike.createdAt().isBefore(cutoff));
             reports.removeIf(report -> report.createdAt().isBefore(cutoff));
             return before - mutes.size() - strikes.size() - reports.size();

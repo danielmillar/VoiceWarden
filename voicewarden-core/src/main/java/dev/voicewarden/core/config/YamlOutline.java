@@ -37,7 +37,7 @@ final class YamlOutline {
 
     static final class Entry {
         final List<String> leading;
-        final String key;
+        String key;
         final int indent;
         String keyLine;
         final List<String> body;
@@ -89,6 +89,9 @@ final class YamlOutline {
         }
 
         void replaceInlineValue(String newValue) {
+            if (keyLine == null) {
+                return;
+            }
             Matcher matcher = KEY_LINE.matcher(keyLine);
             if (!matcher.matches()) {
                 return;
@@ -98,6 +101,37 @@ final class YamlOutline {
             String comment = rest.substring(withoutComment.length()).strip();
             String prefix = matcher.group(1) + matcher.group(2) + matcher.group(3);
             keyLine = prefix + " " + newValue + (comment.isEmpty() ? "" : " " + comment);
+        }
+
+        void clearInlineValue() {
+            if (keyLine == null) {
+                return;
+            }
+            Matcher matcher = KEY_LINE.matcher(keyLine);
+            if (!matcher.matches()) {
+                return;
+            }
+            String rest = matcher.group(4);
+            String withoutComment = stripInlineComment(rest);
+            String comment = rest.substring(withoutComment.length()).strip();
+            String prefix = matcher.group(1) + matcher.group(2) + matcher.group(3);
+            keyLine = prefix + (comment.isEmpty() ? "" : " " + comment);
+        }
+
+        void renameKey(String newKey) {
+            this.key = newKey;
+            if (keyLine == null) {
+                return;
+            }
+            Matcher matcher = KEY_LINE.matcher(keyLine);
+            if (!matcher.matches()) {
+                return;
+            }
+            keyLine = matcher.group(1) + newKey + matcher.group(3) + matcher.group(4);
+        }
+
+        static Entry created(String key, int indent, String keyLine) {
+            return new Entry(new ArrayList<>(), keyLine, key, indent);
         }
 
         void emitTo(List<String> out) {

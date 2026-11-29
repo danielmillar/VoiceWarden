@@ -84,12 +84,39 @@ abstract class JdbcStorageProvider implements StorageProvider {
         }
     }
 
+    protected void ensureMuteCategoryColumn(Connection connection, String columnType) throws SQLException {
+        if (hasColumn(connection, MUTES, "category")) {
+            return;
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(queryTimeoutSeconds);
+            statement.execute("ALTER TABLE " + MUTES + " ADD COLUMN category " + columnType);
+        }
+    }
+
+    private static boolean hasColumn(Connection connection, String table, String column) throws SQLException {
+        try (ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), null, table, column)) {
+            if (columns.next()) {
+                return true;
+            }
+        }
+        try (ResultSet columns = connection.getMetaData().getColumns(connection.getCatalog(), null, table.toUpperCase(java.util.Locale.ROOT),
+                column.toUpperCase(java.util.Locale.ROOT))) {
+            return columns.next();
+        }
+    }
+
     @Override
     public void saveMute(VoiceMuteRecord mute) {
+        saveMute(mute, null);
+    }
+
+    @Override
+    public void saveMute(VoiceMuteRecord mute, String category) {
         Objects.requireNonNull(mute, "mute");
         mutes("save mute", connection -> {
             try (PreparedStatement statement = prepare(connection,
-                    "INSERT INTO " + MUTES + " (" + MUTE_COLUMNS + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
+                    "INSERT INTO " + MUTES + " (" + MUTE_COLUMNS + ", category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
                 statement.setString(1, mute.playerId().toString());
                 statement.setString(2, mute.playerName());
                 statement.setString(3, mute.reason());
@@ -98,6 +125,11 @@ abstract class JdbcStorageProvider implements StorageProvider {
                 setNullableInstant(statement, 6, mute.expiresAt());
                 statement.setBoolean(7, mute.active());
                 statement.setString(8, mute.serverId());
+                if (category == null || category.isBlank()) {
+                    statement.setNull(9, Types.VARCHAR);
+                } else {
+                    statement.setString(9, category);
+                }
                 return statement.executeUpdate();
             }
         });
@@ -160,16 +192,32 @@ abstract class JdbcStorageProvider implements StorageProvider {
 
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
+        return countMutesInWindow(playerId, since, networkWide, null);
+    }
+
+    @Override
+    public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(since, "since");
         return mutes("count mutes", connection -> {
-            String sql = "SELECT COUNT(*) FROM " + MUTES + " WHERE player_id = ? AND created_at >= ?"
-                    + (networkWide ? "" : " AND server_id = ?");
-            try (PreparedStatement statement = prepare(connection, sql)) {
-                statement.setString(1, playerId.toString());
-                statement.setLong(2, since.toEpochMilli());
+            StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM ")
+                    .append(MUTES)
+                    .append(" WHERE player_id = ? AND created_at >= ?");
+            if (!networkWide) {
+                sql.append(" AND server_id = ?");
+            }
+            if (category != null && !category.isBlank()) {
+                sql.append(" AND category = ?");
+            }
+            try (PreparedStatement statement = prepare(connection, sql.toString())) {
+                int param = 1;
+                statement.setString(param++, playerId.toString());
+                statement.setLong(param++, since.toEpochMilli());
                 if (!networkWide) {
-                    statement.setString(3, serverId);
+                    statement.setString(param++, serverId);
+                }
+                if (category != null && !category.isBlank()) {
+                    statement.setString(param, category);
                 }
                 return readCount(statement);
             }

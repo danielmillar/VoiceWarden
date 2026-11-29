@@ -24,7 +24,8 @@ public final class SqliteStorageProvider extends JdbcStorageProvider {
                     + " created_at INTEGER NOT NULL,"
                     + " expires_at INTEGER,"
                     + " active INTEGER NOT NULL DEFAULT 1,"
-                    + " server_id TEXT NOT NULL)",
+                    + " server_id TEXT NOT NULL,"
+                    + " category TEXT)",
             "CREATE INDEX IF NOT EXISTS idx_vw_mutes_player ON " + MUTES + " (player_id, created_at)",
             "CREATE INDEX IF NOT EXISTS idx_vw_mutes_active ON " + MUTES + " (active, expires_at)",
             "CREATE TABLE IF NOT EXISTS " + STRIKES + " ("
@@ -78,6 +79,7 @@ public final class SqliteStorageProvider extends JdbcStorageProvider {
         try {
             mutes = open(muteDatabase, config);
             executeDdl(mutes, MUTE_SCHEMA);
+            ensureMuteCategoryColumn(mutes, "TEXT");
             Connection reports = open(reportDatabase, config);
             try {
                 executeDdl(reports, REPORT_SCHEMA);

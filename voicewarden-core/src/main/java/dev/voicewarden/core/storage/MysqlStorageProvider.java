@@ -23,6 +23,7 @@ public final class MysqlStorageProvider extends JdbcStorageProvider {
                     + " expires_at BIGINT NULL,"
                     + " active TINYINT(1) NOT NULL DEFAULT 1,"
                     + " server_id VARCHAR(64) NOT NULL,"
+                    + " category VARCHAR(32) NULL,"
                     + " INDEX idx_vw_mutes_player (player_id, created_at),"
                     + " INDEX idx_vw_mutes_active (active, expires_at),"
                     + " INDEX idx_vw_mutes_server (server_id, player_id, created_at)"
@@ -74,6 +75,7 @@ public final class MysqlStorageProvider extends JdbcStorageProvider {
         this.dataSource = opened;
         try (Connection connection = dataSource.getConnection()) {
             executeDdl(connection, SCHEMA);
+            ensureMuteCategoryColumn(connection, "VARCHAR(32) NULL");
         } catch (SQLException e) {
             dataSource.close();
             throw new StorageException("Cannot create VoiceWarden tables in " + config.database() + ": " + e.getMessage(), e);

@@ -3,7 +3,7 @@
 # New options are added here automatically on upgrade. Your comments and values are kept.
 
 # Schema version of this file. VoiceWarden manages it. Do not edit.
-config-version: 3
+config-version: 4
 
 # Identifies this server in shared storage, staff alerts and Discord embeds.
 # Give each server on a network its own id when they share a MySQL/MariaDB database.
@@ -91,13 +91,12 @@ audio:
     burst_window_seconds: 15
     # Seconds before the same player can trigger again, so one blast acts once.
     cooldown_seconds: 15
-    # Actions taken on repeat mic-spam hits inside window_minutes: report, warn, mute.
-    # With [warn, mute], the first blast warns the player and the second mutes them.
+    # Actions taken on repeat mic-spam hits inside window_minutes:
+    # report, warn, mute, mute:<duration> (e.g. mute:10m, mute:permanent), or cmd:<console command>.
+    # Bare mute uses mute_ladder (or mute_ladder.overrides.mic_spam if set).
     escalation: [warn, mute]
     # Rolling window in minutes for counting repeat mic-spam hits (1-1440).
     window_minutes: 5
-    # How long a MUTE action lasts.
-    mute_duration: "5m"
     # Post an alert to the discord webhook, with the clip when discord.include_audio is on.
     # MUTE always posts to discord_mute, like every other mute.
     notify_discord: true
@@ -115,10 +114,10 @@ audio:
     min_clip_ms: 350
     # Seconds before the same player can trigger again.
     cooldown_seconds: 15
-    # Actions taken on repeat soundboard-spam hits inside window_minutes: report, warn, mute.
+    # Actions taken on repeat soundboard-spam hits inside window_minutes:
+    # report, warn, mute, mute:<duration>, or cmd:<console command>.
     escalation: [warn, mute]
     window_minutes: 5
-    mute_duration: "5m"
     notify_discord: true
   # Catches players blasting music or disruptive sound effects using a small sherpa-onnx CED audio tagging model.
   # The model (about 28 MB download, 6 MB int8 runtime) downloads with the others when enabled.
@@ -134,10 +133,10 @@ audio:
     detection_window_seconds: 20
     # Seconds before the same player can trigger again.
     cooldown_seconds: 20
-    # Actions taken on repeat music-spam hits inside window_minutes: report, warn, mute.
+    # Actions taken on repeat music-spam hits inside window_minutes:
+    # report, warn, mute, mute:<duration>, or cmd:<console command>.
     escalation: [warn, mute]
     window_minutes: 5
-    mute_duration: "5m"
     notify_discord: true
     # Catches disruptive sound effects recognized by the audio tagging model (air horns, sirens, alarms, etc.).
     sound_effects:
@@ -150,7 +149,6 @@ audio:
       cooldown_seconds: 15
       escalation: [warn, mute]
       window_minutes: 5
-      mute_duration: "5m"
       notify_discord: true
       # AudioSet class names (case-insensitive) treated as disruptive sound effects.
       # Human vocalizations (e.g. "Screaming", "Burping, eructation", "Wail, moan", "Baby cry, infant cry")
@@ -216,7 +214,8 @@ moderation:
   window_minutes: 10
   # Count strikes from every server sharing the same MySQL/MariaDB database.
   network_strikes: true
-  # Actions per severity tier, in order: report, warn, mute.
+  # Actions per severity tier, in order:
+  # report, warn, mute, mute:<duration> (e.g. mute:15m, mute:permanent), or cmd:<console command>.
   # The highest matched tier in a sentence decides which ladder is used.
   escalation:
     mild: [report]
@@ -234,19 +233,41 @@ moderation:
 mute_ladder:
   # Off uses mute-duration-minutes for every mute.
   enabled: true
-  # Mute number -> length. Units: s, m, h, d, w. Offences past the last tier use the last tier.
+  # CATEGORY counts prior mutes separately per violation (mild, moderate, severe, mic_spam, soundboard_spam, music_spam, sound_effects).
+  # SHARED counts all prior auto-mutes together toward one tier.
+  scope: CATEGORY
+  # Mute number -> length. Units: s, m, h, d, w, or permanent. Offences past the last tier use the last tier.
   tiers:
     1: "5m"
     2: "15m"
     3: "30m"
     4: "1h"
     5: "6h"
-  # No ladder mute is longer than this.
+  # No ladder mute is longer than this. Use permanent for no cap.
   max_tier_duration: "24h"
   # Mutes older than this many days no longer count toward the ladder.
   reset_after_days: 30
   # Mute length in minutes when the ladder is off.
   mute-duration-minutes: 60
+  # Optional per-violation ladder overrides. Any omitted field inherits from the global ladder above.
+  # Valid keys: mild, moderate, severe, mic_spam, soundboard_spam, music_spam, sound_effects.
+  # Example (remove '{}' and uncomment to customize):
+  # overrides:
+  #   severe:
+  #     tiers:
+  #       1: "1h"
+  #       2: "6h"
+  #       3: "24h"
+  #       4: "permanent"
+  #     max_tier_duration: "permanent"
+  #     reset_after_days: 90
+  #   soundboard_spam:
+  #     tiers:
+  #       1: "5m"
+  #       2: "15m"
+  #       3: "1h"
+  #     reset_after_days: 7
+  overrides: {}
 
 # How muted players are silenced.
 mutes:

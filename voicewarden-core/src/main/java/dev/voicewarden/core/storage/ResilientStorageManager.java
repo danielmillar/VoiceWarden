@@ -162,27 +162,32 @@ public final class ResilientStorageManager implements StorageProvider {
 
     @Override
     public void saveMute(VoiceMuteRecord mute) {
+        saveMute(mute, null);
+    }
+
+    @Override
+    public void saveMute(VoiceMuteRecord mute, String category) {
         Objects.requireNonNull(mute, "mute");
         if (closed.get()) {
             return;
         }
-        Consumer<StorageProvider> queued = p -> p.saveMute(mute);
+        Consumer<StorageProvider> queued = p -> p.saveMute(mute, category);
         StorageProvider current = beginWriteOrQueue(queued);
         if (current == null) {
             if (!closed.get()) {
-                fallback.saveMute(mute);
+                fallback.saveMute(mute, category);
             }
             return;
         }
         Attempt<Boolean> attempt = onProvider(current, p -> {
-            p.saveMute(mute);
+            p.saveMute(mute, category);
             return Boolean.TRUE;
         });
         if (attempt.primaryDown()) {
             queueAfterFailure(queued);
         }
         if (!closed.get()) {
-            fallback.saveMute(mute);
+            fallback.saveMute(mute, category);
         }
     }
 
@@ -222,7 +227,12 @@ public final class ResilientStorageManager implements StorageProvider {
 
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
-        return read(p -> p.countMutesInWindow(playerId, since, networkWide));
+        return countMutesInWindow(playerId, since, networkWide, null);
+    }
+
+    @Override
+    public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return read(p -> p.countMutesInWindow(playerId, since, networkWide, category));
     }
 
     @Override

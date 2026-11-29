@@ -7,7 +7,10 @@ import dev.voicewarden.core.audio.MicSpamConfig;
 import dev.voicewarden.core.audio.MusicSpamConfig;
 import dev.voicewarden.core.audio.SoundboardSpamConfig;
 import dev.voicewarden.core.moderation.CustomCommandSettings;
+import dev.voicewarden.core.moderation.DurationParser;
+import dev.voicewarden.core.moderation.EscalationStep;
 import dev.voicewarden.core.moderation.MuteLadderSettings;
+import dev.voicewarden.core.moderation.ViolationCategory;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -151,8 +154,8 @@ public final class ConfigLoader {
     }
 
     private static MicSpamConfig micSpam(ConfigReader reader) {
-        List<VoiceAction> escalation = micSpamEscalation(reader);
-        return new MicSpamConfig(
+        List<EscalationStep> escalation = micSpamEscalation(reader);
+        return MicSpamConfig.withSteps(
                 reader.bool("audio.mic_spam.enabled"),
                 reader.integer("audio.mic_spam.clipping_sample_threshold",
                         MicSpamConfig.MIN_CLIPPING_SAMPLE_THRESHOLD, MicSpamConfig.MAX_CLIPPING_SAMPLE_THRESHOLD),
@@ -162,7 +165,7 @@ public final class ConfigLoader {
                 reader.integer("audio.mic_spam.cooldown_seconds", 0, MicSpamConfig.MAX_COOLDOWN_SECONDS),
                 escalation,
                 reader.integer("audio.mic_spam.window_minutes", MicSpamConfig.MIN_WINDOW_MINUTES, MicSpamConfig.MAX_WINDOW_MINUTES),
-                reader.duration("audio.mic_spam.mute_duration"),
+                optionalDuration(reader, "audio.mic_spam.mute_duration", MicSpamConfig.DEFAULT_MUTE_DURATION),
                 reader.bool("audio.mic_spam.notify_discord"),
                 reader.integer("audio.mic_spam.burst_min_duration_ms",
                         MicSpamConfig.MIN_BURST_DURATION_MS, MicSpamConfig.MAX_BURST_DURATION_MS),
@@ -172,7 +175,7 @@ public final class ConfigLoader {
     }
 
     private static SoundboardSpamConfig soundboardSpam(ConfigReader reader) {
-        return new SoundboardSpamConfig(
+        return SoundboardSpamConfig.withSteps(
                 reader.bool("audio.soundboard_spam.enabled"),
                 reader.integer("audio.soundboard_spam.repeat_count",
                         SoundboardSpamConfig.MIN_REPEAT_COUNT, SoundboardSpamConfig.MAX_REPEAT_COUNT),
@@ -183,15 +186,16 @@ public final class ConfigLoader {
                 reader.integer("audio.soundboard_spam.min_clip_ms",
                         SoundboardSpamConfig.MIN_CLIP_MS, SoundboardSpamConfig.MAX_CLIP_MS),
                 reader.integer("audio.soundboard_spam.cooldown_seconds", 0, SoundboardSpamConfig.MAX_COOLDOWN_SECONDS),
-                reader.read("audio.soundboard_spam.escalation", "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                reader.read("audio.soundboard_spam.escalation",
+                        "a non-empty list of report, warn, mute, mute:<duration>, or cmd:<command>", ConfigLoader::nonEmptySteps),
                 reader.integer("audio.soundboard_spam.window_minutes",
                         SoundboardSpamConfig.MIN_ESCALATION_WINDOW_MINUTES, SoundboardSpamConfig.MAX_ESCALATION_WINDOW_MINUTES),
-                reader.duration("audio.soundboard_spam.mute_duration"),
+                optionalDuration(reader, "audio.soundboard_spam.mute_duration", SoundboardSpamConfig.DEFAULT_MUTE_DURATION),
                 reader.bool("audio.soundboard_spam.notify_discord"));
     }
 
     private static MusicSpamConfig musicSpam(ConfigReader reader) {
-        MusicSpamConfig.SoundEffects sfx = new MusicSpamConfig.SoundEffects(
+        MusicSpamConfig.SoundEffects sfx = MusicSpamConfig.SoundEffects.withSteps(
                 reader.bool("audio.music_spam.sound_effects.enabled"),
                 reader.decimal("audio.music_spam.sound_effects.threshold",
                         MusicSpamConfig.SoundEffects.MIN_THRESHOLD, MusicSpamConfig.SoundEffects.MAX_THRESHOLD),
@@ -202,14 +206,15 @@ public final class ConfigLoader {
                 reader.integer("audio.music_spam.sound_effects.cooldown_seconds",
                         0, MusicSpamConfig.SoundEffects.MAX_COOLDOWN_SECONDS),
                 reader.read("audio.music_spam.sound_effects.escalation",
-                        "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                        "a non-empty list of report, warn, mute, mute:<duration>, or cmd:<command>", ConfigLoader::nonEmptySteps),
                 reader.integer("audio.music_spam.sound_effects.window_minutes",
                         MusicSpamConfig.SoundEffects.MIN_ESCALATION_WINDOW_MINUTES,
                         MusicSpamConfig.SoundEffects.MAX_ESCALATION_WINDOW_MINUTES),
-                reader.duration("audio.music_spam.sound_effects.mute_duration"),
+                optionalDuration(reader, "audio.music_spam.sound_effects.mute_duration",
+                        MusicSpamConfig.SoundEffects.DEFAULT_MUTE_DURATION),
                 reader.bool("audio.music_spam.sound_effects.notify_discord"),
                 reader.stringList("audio.music_spam.sound_effects.tags"));
-        return new MusicSpamConfig(
+        return MusicSpamConfig.withSteps(
                 reader.bool("audio.music_spam.enabled"),
                 reader.enumValue("audio.music_spam.model", MusicSpamConfig.TaggingModel.class),
                 reader.decimal("audio.music_spam.threshold", MusicSpamConfig.MIN_THRESHOLD, MusicSpamConfig.MAX_THRESHOLD),
@@ -218,24 +223,34 @@ public final class ConfigLoader {
                 reader.integer("audio.music_spam.detection_window_seconds",
                         MusicSpamConfig.MIN_DETECTION_WINDOW_SECONDS, MusicSpamConfig.MAX_DETECTION_WINDOW_SECONDS),
                 reader.integer("audio.music_spam.cooldown_seconds", 0, MusicSpamConfig.MAX_COOLDOWN_SECONDS),
-                reader.read("audio.music_spam.escalation", "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions),
+                reader.read("audio.music_spam.escalation",
+                        "a non-empty list of report, warn, mute, mute:<duration>, or cmd:<command>", ConfigLoader::nonEmptySteps),
                 reader.integer("audio.music_spam.window_minutes",
                         MusicSpamConfig.MIN_ESCALATION_WINDOW_MINUTES, MusicSpamConfig.MAX_ESCALATION_WINDOW_MINUTES),
-                reader.duration("audio.music_spam.mute_duration"),
+                optionalDuration(reader, "audio.music_spam.mute_duration", MusicSpamConfig.DEFAULT_MUTE_DURATION),
                 reader.bool("audio.music_spam.notify_discord"),
                 sfx);
     }
 
-    private static List<VoiceAction> micSpamEscalation(ConfigReader reader) {
-        if (!reader.hasUserValue("audio.mic_spam.escalation") && reader.hasUserValue("audio.mic_spam.action")) {
-            return reader.readIfPresent("audio.mic_spam.action", "report, warn or mute", ConfigLoader::nonEmptyActions)
-                    .orElse(MicSpamConfig.DEFAULT_ESCALATION);
+    private static Duration optionalDuration(ConfigReader reader, String path, Duration fallback) {
+        if (!reader.hasUserValue(path)) {
+            return fallback;
         }
-        return reader.read("audio.mic_spam.escalation", "a non-empty list of report, warn or mute", ConfigLoader::nonEmptyActions);
+        return reader.readIfPresent(path, "a duration such as 5m", raw -> ConfigReader.asString(raw).flatMap(ConfigReader::parseDuration))
+                .orElse(fallback);
     }
 
-    private static Optional<List<VoiceAction>> nonEmptyActions(Object raw) {
-        return actions(raw).filter(list -> !list.isEmpty());
+    private static List<EscalationStep> micSpamEscalation(ConfigReader reader) {
+        if (!reader.hasUserValue("audio.mic_spam.escalation") && reader.hasUserValue("audio.mic_spam.action")) {
+            return reader.readIfPresent("audio.mic_spam.action", "report, warn or mute", ConfigLoader::nonEmptySteps)
+                    .orElse(EscalationStep.fromActions(MicSpamConfig.DEFAULT_ESCALATION));
+        }
+        return reader.read("audio.mic_spam.escalation",
+                "a non-empty list of report, warn, mute, mute:<duration>, or cmd:<command>", ConfigLoader::nonEmptySteps);
+    }
+
+    private static Optional<List<EscalationStep>> nonEmptySteps(Object raw) {
+        return steps(raw).filter(list -> !list.isEmpty());
     }
 
     private static WordlistConfig wordlist(ConfigReader reader) {
@@ -249,12 +264,13 @@ public final class ConfigLoader {
     }
 
     private static ModerationConfig moderation(ConfigReader reader) {
-        Map<FlagSeverity, List<VoiceAction>> escalation = new EnumMap<>(FlagSeverity.class);
+        Map<FlagSeverity, List<EscalationStep>> escalation = new EnumMap<>(FlagSeverity.class);
         for (FlagSeverity severity : FlagSeverity.values()) {
             String path = "moderation.escalation." + severity.name().toLowerCase(Locale.ROOT);
-            escalation.put(severity, reader.read(path, "a list of report, warn or mute", ConfigLoader::actions));
+            escalation.put(severity, reader.read(path,
+                    "a list of report, warn, mute, mute:<duration>, or cmd:<command>", ConfigLoader::steps));
         }
-        return new ModerationConfig(
+        return ModerationConfig.withSteps(
                 reader.integer("moderation.flag_threshold", 1, 1_000),
                 reader.integer("moderation.window_minutes", 1, 10_080),
                 reader.bool("moderation.network_strikes"),
@@ -264,40 +280,129 @@ public final class ConfigLoader {
                 reader.bool("moderation.auto_mute_builtin"));
     }
 
-    private static Optional<List<VoiceAction>> actions(Object raw) {
+    private static Optional<List<EscalationStep>> steps(Object raw) {
         Optional<List<String>> names = ConfigReader.asStringList(raw);
         if (names.isEmpty()) {
             return Optional.empty();
         }
-        List<VoiceAction> actions = new ArrayList<>();
+        List<EscalationStep> parsed = new ArrayList<>();
         for (String name : names.get()) {
-            Optional<VoiceAction> action = ConfigReader.enumConstant(VoiceAction.class, name);
-            if (action.isEmpty()) {
+            try {
+                parsed.add(EscalationStep.parse(name));
+            } catch (IllegalArgumentException e) {
                 return Optional.empty();
             }
-            actions.add(action.get());
         }
-        return Optional.of(List.copyOf(actions));
+        return Optional.of(List.copyOf(parsed));
     }
 
     private static MuteLadderSettings muteLadder(ConfigReader reader) {
-        TreeMap<Integer, Duration> tiers = new TreeMap<>();
-        reader.map("mute_ladder.tiers").forEach((key, value) -> {
+        TreeMap<Integer, Optional<Duration>> tiers = parseLadderTiers(reader, "mute_ladder.tiers", reader.map("mute_ladder.tiers"));
+        Optional<Duration> maxTier = parseOptionalDuration(reader, "mute_ladder.max_tier_duration");
+        Map<ViolationCategory, MuteLadderSettings.Override> overrides = parseLadderOverrides(reader);
+        return new MuteLadderSettings(
+                reader.bool("mute_ladder.enabled"),
+                reader.enumValue("mute_ladder.scope", MuteLadderSettings.Scope.class),
+                tiers,
+                maxTier.orElse(null),
+                Duration.ofDays(reader.integer("mute_ladder.reset_after_days", 1, 3_650)),
+                Duration.ofMinutes(reader.integer("mute_ladder.mute-duration-minutes", 1, 525_600)),
+                overrides);
+    }
+
+    private static TreeMap<Integer, Optional<Duration>> parseLadderTiers(
+            ConfigReader reader, String path, Map<?, ?> rawMap) {
+        TreeMap<Integer, Optional<Duration>> tiers = new TreeMap<>();
+        rawMap.forEach((key, value) -> {
             Optional<Long> tier = ConfigReader.asLong(key);
-            Optional<Duration> duration = ConfigReader.asString(value).flatMap(ConfigReader::parseDuration);
+            Optional<Optional<Duration>> duration = ConfigReader.asString(value).flatMap(ConfigLoader::parseTierDuration);
             if (tier.isPresent() && tier.get() >= 1 && tier.get() <= 1_000 && duration.isPresent()) {
                 tiers.put(tier.get().intValue(), duration.get());
             } else {
-                reader.warn("mute_ladder.tiers." + key, "expected a tier number from 1 and a duration such as 15m but found '"
+                reader.warn(path + "." + key, "expected a tier number from 1 and a duration such as 15m or permanent but found '"
                         + value + "'; skipping this tier");
             }
         });
-        return new MuteLadderSettings(
-                reader.bool("mute_ladder.enabled"),
-                tiers,
-                reader.duration("mute_ladder.max_tier_duration"),
-                Duration.ofDays(reader.integer("mute_ladder.reset_after_days", 1, 3_650)),
-                Duration.ofMinutes(reader.integer("mute_ladder.mute-duration-minutes", 1, 525_600)));
+        return tiers;
+    }
+
+    private static Optional<Duration> parseOptionalDuration(ConfigReader reader, String path) {
+        return reader.read(path, "a duration such as 24h or permanent",
+                raw -> ConfigReader.asString(raw).flatMap(ConfigLoader::parseTierDuration));
+    }
+
+    private static Optional<Optional<Duration>> parseTierDuration(String raw) {
+        try {
+            return Optional.of(DurationParser.parse(raw));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static Map<ViolationCategory, MuteLadderSettings.Override> parseLadderOverrides(ConfigReader reader) {
+        Map<ViolationCategory, MuteLadderSettings.Override> overrides = new EnumMap<>(ViolationCategory.class);
+        reader.map("mute_ladder.overrides").forEach((rawKey, rawValue) -> {
+            Optional<ViolationCategory> category = ViolationCategory.fromConfigKey(String.valueOf(rawKey));
+            String entryPath = "mute_ladder.overrides." + rawKey;
+            if (category.isEmpty()) {
+                reader.warn(entryPath, "unknown violation category '" + rawKey + "'; skipping override");
+                return;
+            }
+            if (!(rawValue instanceof Map<?, ?> map)) {
+                reader.warn(entryPath, "expected a mapping of override settings; skipping override");
+                return;
+            }
+            Boolean enabled = null;
+            if (map.containsKey("enabled")) {
+                Object val = map.get("enabled");
+                if (val instanceof Boolean bool) {
+                    enabled = bool;
+                } else {
+                    reader.warn(entryPath + ".enabled", "expected true or false");
+                }
+            }
+            TreeMap<Integer, Optional<Duration>> tiers = null;
+            if (map.containsKey("tiers")) {
+                if (map.get("tiers") instanceof Map<?, ?> tierMap) {
+                    tiers = parseLadderTiers(reader, entryPath + ".tiers", tierMap);
+                } else {
+                    reader.warn(entryPath + ".tiers", "expected a mapping of tier numbers to durations");
+                }
+            }
+            boolean maxSet = false;
+            Duration maxTier = null;
+            if (map.containsKey("max_tier_duration")) {
+                Optional<Optional<Duration>> parsed = ConfigReader.asString(map.get("max_tier_duration"))
+                        .flatMap(ConfigLoader::parseTierDuration);
+                if (parsed.isPresent()) {
+                    maxSet = true;
+                    maxTier = parsed.get().orElse(null);
+                } else {
+                    reader.warn(entryPath + ".max_tier_duration", "expected a duration such as 24h or permanent");
+                }
+            }
+            Duration resetAfter = null;
+            if (map.containsKey("reset_after_days")) {
+                Optional<Long> days = ConfigReader.asLong(map.get("reset_after_days"));
+                if (days.isPresent() && days.get() >= 1 && days.get() <= 3_650) {
+                    resetAfter = Duration.ofDays(days.get());
+                } else {
+                    reader.warn(entryPath + ".reset_after_days", "expected a whole number from 1 to 3650");
+                }
+            }
+            Duration fallback = null;
+            if (map.containsKey("mute-duration-minutes")) {
+                Optional<Long> mins = ConfigReader.asLong(map.get("mute-duration-minutes"));
+                if (mins.isPresent() && mins.get() >= 1 && mins.get() <= 525_600) {
+                    fallback = Duration.ofMinutes(mins.get());
+                } else {
+                    reader.warn(entryPath + ".mute-duration-minutes", "expected a whole number from 1 to 525600");
+                }
+            }
+            overrides.put(category.get(), new MuteLadderSettings.Override(
+                    enabled, tiers, maxSet, maxTier, resetAfter, fallback));
+        });
+        return overrides;
     }
 
     private static MutesConfig mutes(ConfigReader reader) {

@@ -489,7 +489,12 @@ class VoiceModerationPipelineTest {
                 .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
                 .replace("    enabled: true\n    # Hits the verifier", "    enabled: false\n    # Hits the verifier")
                 .replace("  notify_report_only: false", "  notify_report_only: true");
-        build(ConfigLoader.loadConfig(yaml).value());
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+        pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
+                new VoiceModerationPipeline.Services(
+                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
+                        discord));
         speak();
         pipeline.onTranscript(live(speakerId, "oh frell"));
 
@@ -927,5 +932,69 @@ class VoiceModerationPipelineTest {
         pipeline.onAcousticAbuse(earrape());
         verify(discord, never()).sendMicSpam(any());
         assertTrue(said(staff).stream().anyMatch(line -> line.contains("MIC SPAM!")));
+    }
+
+    @Test
+    void audioSpamBareMuteEscalatesThroughPerCategoryMuteLadderAndInlineStepsWork() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("    escalation: [warn, mute]\n    window_minutes: 5\n    notify_discord: true\n  # Catches players blasting music",
+                        "    escalation: [mute]\n    window_minutes: 30\n    notify_discord: true\n  # Catches players blasting music")
+                .replace("  overrides: {}",
+                        """
+                          overrides:
+                            soundboard_spam:
+                              tiers:
+                                1: "3m"
+                                2: "15m"
+                        """);
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+        pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
+                new VoiceModerationPipeline.Services(
+                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
+                        discord));
+
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertEquals(START.plus(Duration.ofMinutes(3)), mutes.getActiveMute(speakerId).orElseThrow().expiresAt());
+
+        clock.advance(Duration.ofMinutes(4));
+        mutes.sweepExpired();
+        pipeline.sweep();
+        pipeline.onAcousticAbuse(soundboard);
+        assertEquals(START.plus(Duration.ofMinutes(4)).plus(Duration.ofMinutes(15)),
+                mutes.getActiveMute(speakerId).orElseThrow().expiresAt());
+    }
+
+    @Test
+    void audioSpamInlineMuteDurationAndCommandStepsExecuteInOrder() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("    escalation: [warn, mute]\n    window_minutes: 5\n    notify_discord: true\n  # Catches players blasting music",
+                        "    escalation: [warn, \"mute:2m\", \"cmd:kick {player} {category}\"]\n    window_minutes: 30\n    notify_discord: true\n  # Catches players blasting music");
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+        pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
+                new VoiceModerationPipeline.Services(
+                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
+                        discord));
+
+        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        pipeline.onAcousticAbuse(soundboard);
+        assertFalse(mutes.isMuted(speakerId));
+
+        clock.advance(Duration.ofSeconds(16));
+        pipeline.sweep();
+        pipeline.onAcousticAbuse(soundboard);
+        assertTrue(mutes.isMuted(speakerId));
+        assertEquals(START.plus(Duration.ofSeconds(16)).plus(Duration.ofMinutes(2)),
+                mutes.getActiveMute(speakerId).orElseThrow().expiresAt());
+
+        clock.advance(Duration.ofMinutes(3));
+        mutes.sweepExpired();
+        pipeline.sweep();
+        pipeline.onAcousticAbuse(soundboard);
+        assertEquals(List.of("kick Speaker soundboard_spam"), consoleCommands);
     }
 }

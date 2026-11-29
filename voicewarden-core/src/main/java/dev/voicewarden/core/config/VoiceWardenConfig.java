@@ -57,10 +57,10 @@ public record VoiceWardenConfig(
     }
 
     public ModerationSettings moderationSettings() {
-        return new ModerationSettings(
+        return ModerationSettings.withSteps(
                 moderation.flagThreshold(),
                 Duration.ofMinutes(moderation.windowMinutes()),
-                moderation.escalation(),
+                moderation.escalationSteps(),
                 engine.requireConfirmation(),
                 moderation.autoWarnBuiltin(),
                 moderation.autoMuteBuiltin());

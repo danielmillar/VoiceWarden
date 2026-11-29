@@ -20,8 +20,8 @@ The lighter `ENGLISH` profile runs a small streaming model, so it pairs it with 
 
 ## Capabilities
 
-- **Wordlists and custom rules:** Matches `config/wordlist.txt` with an Aho-Corasick engine and `config/rules.yml` with budgeted regular expressions across mild (report-only by default, without recording strikes), moderate (`[warn, mute]`), and severe (`[mute]`) tiers, escalating through configurable strike windows and a growing mute ladder (`5m` to `6h`, capped at `24h`).
-- **Audio-spam protection:** Detects mic clipping, loud bursts, repeated normal-volume soundboard clips, sustained music, and disruptive AudioSet sound effects (`air horn`, `siren`, `alarm`, `static`, etc.) with unified `[warn, mute]` escalation and Discord clip alerts.
+- **Wordlists and custom rules:** Matches `config/wordlist.txt` with an Aho-Corasick engine and `config/rules.yml` with budgeted regular expressions across mild (report-only by default, without recording strikes), moderate (`[warn, mute]`), and severe (`[mute]`) tiers, escalating through configurable strike windows, inline step durations/commands, and per-violation mute ladders (`5m` to `6h`, or custom overrides up to `permanent`).
+- **Audio-spam protection:** Detects mic clipping, loud bursts, repeated normal-volume soundboard clips, sustained music, and disruptive AudioSet sound effects (`air horn`, `siren`, `alarm`, `static`, etc.) with per-category escalation, mute ladders, and Discord clip alerts.
 - **Voice reports with audio clips:** Players run `/reportvoice` to send staff an interactive transcript book (`/viewreport`, `/reportinbox`) and a Discord report card with a playable `.wav` attachment decoded on demand from an ephemeral 45-second rolling Opus buffer.
 - **Multi-speaker conversation context:** Tracks nearby speakers within 48 blocks (and anyone sharing a Simple Voice Chat group) using Folia-safe entity tasks, attaching recent surrounding speech to Discord cards and `/viewreport` books so moderators see what led up to a flag.
 - **Consent and enforcement:** Runs in `NOTICE` mode (notifies players on join and lets them opt out with `/voiceconsent deny`) or `GUI` mode (opens a chest menu on Java and a Floodgate form on Bedrock). Players who deny consent have both voice transmit and receive blocked until they accept, and raising `consent.rules_version` prompts everyone again.
@@ -45,6 +45,49 @@ VoiceWarden requires Java 21, Paper or Folia 1.21+, and either Simple Voice Chat
 1. Place `VoiceWarden.jar` in your server's `plugins/` folder and start the server once to generate `plugins/VoiceWarden/config.yml`, `config/messages.yml`, `config/wordlist.txt`, and `config/rules.yml`.
 2. Review `engine.profile`, `engine.threads`, `consent.mode`, and your Discord webhook URLs in `config.yml`.
 3. Run `/vw reload` to apply config or wordlist edits live (changes to engine profile, threads, memory, or Silero VAD restart the engine process automatically).
+
+## Escalation and per-violation mute ladders
+
+Every `escalation` list (`moderation.escalation.{mild, moderate, severe}` and `audio.{mic_spam, soundboard_spam, music_spam, music_spam.sound_effects}.escalation`) accepts:
+
+- `report` — alert staff (and Discord if enabled) with no player punishment.
+- `warn` — send the violation's warning message to the player.
+- `mute` — mute the player using `mute_ladder` (or its per-violation override).
+- `mute:<duration>` — mute for a fixed length such as `mute:5m`, `mute:1h30m`, or `mute:permanent`.
+- `cmd:<command>` — run a console command with `{player}`, `{words}`, `{transcript}`, `{reason}`, and `{category}`.
+
+By default, `mute_ladder.scope` is `CATEGORY`, so repeat offences are counted separately per violation (`mild`, `moderate`, `severe`, `mic_spam`, `soundboard_spam`, `music_spam`, `sound_effects`). Set `scope: SHARED` to count all auto-mutes together. Any violation can override the global ladder under `mute_ladder.overrides` (omitted fields inherit from the global ladder):
+
+```yaml
+moderation:
+  escalation:
+    moderate: [warn, "mute:5m", "mute:15m"]
+    severe: [mute]
+
+audio:
+  soundboard_spam:
+    escalation: [warn, mute, "cmd:kick {player} Repeated soundboard spam"]
+
+mute_ladder:
+  scope: CATEGORY
+  overrides:
+    severe:
+      tiers:
+        1: "1h"
+        2: "6h"
+        3: "24h"
+        4: "permanent"
+      max_tier_duration: "permanent"
+      reset_after_days: 90
+    soundboard_spam:
+      tiers:
+        1: "5m"
+        2: "15m"
+        3: "1h"
+      reset_after_days: 7
+```
+
+When upgrading from an older `config.yml`, VoiceWarden runs versioned migrations automatically while keeping your comments and values intact, saving a one-time backup (such as `config.yml.v3.bak`) before writing changes.
 
 ## Commands and permissions
 

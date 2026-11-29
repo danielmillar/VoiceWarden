@@ -1,6 +1,7 @@
 package dev.voicewarden.core.audio;
 
 import dev.voicewarden.api.VoiceAction;
+import dev.voicewarden.core.moderation.EscalationStep;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -13,6 +14,7 @@ public record SoundboardSpamConfig(
         int minClipMs,
         int cooldownSeconds,
         List<VoiceAction> escalation,
+        List<EscalationStep> escalationSteps,
         int escalationWindowMinutes,
         Duration muteDuration,
         boolean notifyDiscord) {
@@ -48,13 +50,52 @@ public record SoundboardSpamConfig(
                 : DEFAULT_SIMILARITY_THRESHOLD;
         minClipMs = Math.max(MIN_CLIP_MS, Math.min(MAX_CLIP_MS, minClipMs));
         cooldownSeconds = Math.max(0, Math.min(MAX_COOLDOWN_SECONDS, cooldownSeconds));
-        escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+        if (escalationSteps != null && !escalationSteps.isEmpty()) {
+            escalationSteps = List.copyOf(escalationSteps);
+            escalation = escalationSteps.stream().map(EscalationStep::action).toList();
+        } else {
+            escalation = escalation == null || escalation.isEmpty() ? DEFAULT_ESCALATION : List.copyOf(escalation);
+            escalationSteps = EscalationStep.fromActions(escalation);
+        }
         escalationWindowMinutes = Math.max(MIN_ESCALATION_WINDOW_MINUTES,
                 Math.min(MAX_ESCALATION_WINDOW_MINUTES, escalationWindowMinutes));
         Objects.requireNonNull(muteDuration, "muteDuration");
         if (!muteDuration.isPositive()) {
             muteDuration = DEFAULT_MUTE_DURATION;
         }
+    }
+
+    public SoundboardSpamConfig(
+            boolean enabled,
+            int repeatCount,
+            int windowSeconds,
+            double similarityThreshold,
+            int minClipMs,
+            int cooldownSeconds,
+            List<VoiceAction> escalation,
+            int escalationWindowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord) {
+        this(enabled, repeatCount, windowSeconds, similarityThreshold, minClipMs, cooldownSeconds, escalation,
+                escalation == null || escalation.isEmpty()
+                        ? EscalationStep.fromActions(DEFAULT_ESCALATION)
+                        : EscalationStep.fromActions(escalation),
+                escalationWindowMinutes, muteDuration, notifyDiscord);
+    }
+
+    public static SoundboardSpamConfig withSteps(
+            boolean enabled,
+            int repeatCount,
+            int windowSeconds,
+            double similarityThreshold,
+            int minClipMs,
+            int cooldownSeconds,
+            List<EscalationStep> escalationSteps,
+            int escalationWindowMinutes,
+            Duration muteDuration,
+            boolean notifyDiscord) {
+        return new SoundboardSpamConfig(enabled, repeatCount, windowSeconds, similarityThreshold, minClipMs,
+                cooldownSeconds, DEFAULT_ESCALATION, escalationSteps, escalationWindowMinutes, muteDuration, notifyDiscord);
     }
 
     public static SoundboardSpamConfig defaults() {
@@ -72,8 +113,12 @@ public record SoundboardSpamConfig(
     }
 
     public VoiceAction actionForHit(int hitNumber) {
-        int index = Math.min(Math.max(0, hitNumber - 1), escalation.size() - 1);
-        return escalation.get(index);
+        return stepForHit(hitNumber).action();
+    }
+
+    public EscalationStep stepForHit(int hitNumber) {
+        int index = Math.min(Math.max(0, hitNumber - 1), escalationSteps.size() - 1);
+        return escalationSteps.get(index);
     }
 
     public Duration cooldown() {

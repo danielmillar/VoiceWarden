@@ -14,9 +14,12 @@ public final class InMemoryStrikePersistence implements StrikePersistence {
 
     public static final Duration DEFAULT_HISTORY = Duration.ofDays(60);
 
+    private record MuteEntry(Instant at, String category) {
+    }
+
     private final Duration history;
     private final Map<UUID, Deque<Instant>> strikes = new ConcurrentHashMap<>();
-    private final Map<UUID, Deque<Instant>> mutes = new ConcurrentHashMap<>();
+    private final Map<UUID, Deque<MuteEntry>> mutes = new ConcurrentHashMap<>();
 
     public InMemoryStrikePersistence() {
         this(DEFAULT_HISTORY);
@@ -41,7 +44,25 @@ public final class InMemoryStrikePersistence implements StrikePersistence {
 
     @Override
     public int countRecentMutes(UUID playerId, Instant since) {
-        return count(mutes, playerId, since);
+        return countRecentMutes(playerId, since, null);
+    }
+
+    @Override
+    public int countRecentMutes(UUID playerId, Instant since, String category) {
+        Deque<MuteEntry> entries = mutes.get(playerId);
+        if (entries == null) {
+            return 0;
+        }
+        boolean filterCategory = category != null && !category.isBlank();
+        synchronized (entries) {
+            int count = 0;
+            for (MuteEntry entry : entries) {
+                if (!entry.at().isBefore(since) && (!filterCategory || category.equals(entry.category()))) {
+                    count++;
+                }
+            }
+            return count;
+        }
     }
 
     @Override
@@ -50,7 +71,22 @@ public final class InMemoryStrikePersistence implements StrikePersistence {
     }
 
     public void recordMute(UUID playerId, Instant now) {
-        append(mutes, playerId, now);
+        recordMute(playerId, now, null);
+    }
+
+    public void recordMute(UUID playerId, Instant now, String category) {
+        Instant cutoff = now.minus(history);
+        String normalized = category == null || category.isBlank() ? null : category;
+        mutes.compute(playerId, (id, existing) -> {
+            Deque<MuteEntry> entries = existing != null ? existing : new ArrayDeque<>();
+            synchronized (entries) {
+                entries.addLast(new MuteEntry(now, normalized));
+                while (!entries.isEmpty() && entries.peekFirst().at().isBefore(cutoff)) {
+                    entries.pollFirst();
+                }
+            }
+            return entries;
+        });
     }
 
     private void append(Map<UUID, Deque<Instant>> store, UUID playerId, Instant now) {
