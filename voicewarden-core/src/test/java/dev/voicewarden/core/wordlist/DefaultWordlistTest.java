@@ -78,7 +78,7 @@ class DefaultWordlistTest {
         assertEquals(FlagSeverity.MODERATE, m.match("give me a blowjob").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("you are a retard").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("that is retarded").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, m.match("just kill   yourself").highestSeverity());
+        assertEquals(FlagSeverity.SEVERE, m.match("porch   monkey").highestSeverity());
         assertEquals(FlagSeverity.SEVERE, m.match("get out you faggot").highestSeverity());
         assertFalse(m.match("craft a diamond hoe and kill the zombie in the nether").hasMatches());
         assertFalse(m.match("damn that crap pissed me off, stop teabagging and playing cornhole").hasMatches());

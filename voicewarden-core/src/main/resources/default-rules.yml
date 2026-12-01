@@ -7,13 +7,15 @@
 #   SEVERE   -> moderation.escalation.severe   (default: immediate mute)
 #
 # Matching notes:
-# - Words and phrases are compiled into a single Aho-Corasick trie with wordlist.txt.
+# - Words and phrases share one Aho-Corasick trie with wordlist.txt, except in rules with
+#   exclude_regex, which each get their own trie.
 # - Internal apostrophes are folded for phrase matching so "you're", "I'll" and "don't"
 #   match "youre", "ill" and "dont" automatically.
 # - Regex patterns run case-insensitively with Unicode case folding, fast literal prefilters,
 #   and a strict per-rule time budget to prevent backtracking stalls.
-# - exclude_regex suppresses a rule when the utterance matches a safe context (for example,
-#   reporting or condemning prohibited content).
+# - exclude_regex suppresses a rule's word, phrase and regex hits when the utterance matches a
+#   safe context (for example, reporting or condemning prohibited content). It never suppresses
+#   other rules or wordlist.txt, so do not repeat that rule's words or phrases there.
 # - allowlist applies globally to wordlist and rule word/phrase hits; per-rule allow also
 #   suppresses regex hits for that rule.
 
@@ -63,13 +65,14 @@ rules:
     words:
       - kys
     phrases:
-      - kill yourself
-      - kill your self
       - go kill yourself
+      - go kill your self
       - just kill yourself
+      - just kill your self
       - go and kill yourself
+      - go and kill your self
       - you should kill yourself
-      - go die
+      - you should kill your self
       - hope you die
       - i hope you die
       - you should die
@@ -85,6 +88,39 @@ rules:
       - slit your wrists
       - cut your wrists
       - drink bleach
+      - unalive yourself
+    regex: []
+    exclude_regex:
+      - '\b(?:(?:do\s+you\s+)?(?:wanna|want\s+to)|are\s+you\s+(?:gonna|going\s+to)|did\s+you(?:\s+just)?)\s+(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)\b'
+      - '(?<!\b(?:why|if\s{1,4}you)\s{1,8})\b(?:don[''’]?t|do\s+not|never|not\s+to|shouldn[''’]?t|should\s+not)\s+(?:ever\s+)?(?:tell\s+\w+\s+to\s+|say\s+)?(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)\b'
+      - '\b(?:(?:report(?:ed|ing)?|ban(?:ned)?|muted)\s+(?:\w+\s+)?(?:for(?:\s+saying|\s+telling\s+\w+\s+to)?|saying|who\s+(?:said|says))|stop\s+(?:saying|telling\s+\w+\s+to)|(?:he|she|they|someone|somebody)\s+(?:said|told\s+(?:me|him|her|them|us)\s+to))(?:,?\s+["''“‘]|\s+)(?:(?:you\s+should\s+|just\s+)?(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)|(?:i\s+)?hope\s+you\s+die|you\s+should\s+die|do\s+us\s+a\s+favou?r\s+and\s+die)\b'
+    allow: []
+
+  self-harm-ambiguous:
+    enabled: true
+    category: "Self-harm phrasing"
+    severity: MODERATE
+    words: []
+    phrases:
+      - kill yourself
+      - kill your self
+      - go die
+      - off yourself
+      - shoot yourself
+      - commit suicide
+    regex: []
+    exclude_regex:
+      - '\b(?:(?:do\s+you\s+)?(?:wanna|want\s+to)|are\s+you\s+(?:gonna|going\s+to)|did\s+you(?:\s+just)?)\s+(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)\b'
+      - '(?<!\b(?:why|if\s{1,4}you)\s{1,8})\b(?:don[''’]?t|do\s+not|never|not\s+to|shouldn[''’]?t|should\s+not)\s+(?:ever\s+)?(?:tell\s+\w+\s+to\s+|say\s+)?(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)\b'
+      - '\b(?:(?:report(?:ed|ing)?|ban(?:ned)?|muted)\s+(?:\w+\s+)?(?:for(?:\s+saying|\s+telling\s+\w+\s+to)?|saying|who\s+(?:said|says))|stop\s+(?:saying|telling\s+\w+\s+to)|(?:he|she|they|someone|somebody)\s+(?:said|told\s+(?:me|him|her|them|us)\s+to))(?:,?\s+["''“‘]|\s+)(?:(?:you\s+should\s+|just\s+)?(?:go\s+(?:and\s+)?)?(?:(?:kill|hang|neck|off|shoot|unalive)\s+your\s*self|commit\s+suicide|end\s+your\s+life|jump\s+off\s+(?:a|the)\s+bridge|(?:slit|cut)\s+your\s+wrists|drink\s+bleach|go\s+die|kys)|(?:i\s+)?hope\s+you\s+die|you\s+should\s+die|do\s+us\s+a\s+favou?r\s+and\s+die)\b'
+    allow: []
+
+  real-life-threats:
+    enabled: true
+    category: "Real-life threats"
+    severity: SEVERE
+    words: []
+    phrases:
       - i know where you live
       - i will find you in real life
       - ill find you in real life
