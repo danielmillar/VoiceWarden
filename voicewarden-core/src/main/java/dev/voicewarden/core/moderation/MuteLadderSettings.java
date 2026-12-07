@@ -1,6 +1,7 @@
 package dev.voicewarden.core.moderation;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.Map;
@@ -76,6 +77,24 @@ public record MuteLadderSettings(
             copy.putAll(overrides);
             overrides = Collections.unmodifiableMap(copy);
         }
+    }
+
+    public Instant ladderWindowStart(ViolationCategory category, Instant now) {
+        return now.minus(forCategory(category).resetAfter());
+    }
+
+    public Optional<Duration> resolveDuration(ViolationCategory category, int priorMutes) {
+        MuteLadderSettings effective = forCategory(category);
+        if (!effective.enabled() || effective.tiers().isEmpty()) {
+            return Optional.of(effective.fallbackDuration());
+        }
+        Map.Entry<Integer, Optional<Duration>> entry = effective.tiers().floorEntry(Math.max(0, priorMutes) + 1);
+        Optional<Duration> selected = entry != null ? entry.getValue() : effective.tiers().firstEntry().getValue();
+        Duration max = effective.maxTierDuration();
+        if (max == null) {
+            return selected;
+        }
+        return Optional.of(selected.isEmpty() || selected.get().compareTo(max) > 0 ? max : selected.get());
     }
 
     public MuteLadderSettings forCategory(ViolationCategory category) {

@@ -30,11 +30,6 @@ public final class PaperFoliaScheduler implements TaskScheduler {
     }
 
     @Override
-    public TaskHandle runGlobalDelayed(Runnable task, long delayTicks) {
-        return wrap(global.runDelayed(plugin, scheduled -> task.run(), atLeastOneTick(delayTicks)));
-    }
-
-    @Override
     public TaskHandle runGlobalFixedRate(Runnable task, long initialDelayTicks, long periodTicks) {
         return wrap(global.runAtFixedRate(
                 plugin, scheduled -> task.run(), atLeastOneTick(initialDelayTicks), atLeastOneTick(periodTicks)));
@@ -87,19 +82,6 @@ public final class PaperFoliaScheduler implements TaskScheduler {
     }
 
     private static TaskHandle wrap(ScheduledTask task) {
-        if (task == null) {
-            return TaskHandle.NONE;
-        }
-        return new TaskHandle() {
-            @Override
-            public void cancel() {
-                task.cancel();
-            }
-
-            @Override
-            public boolean isCancelled() {
-                return task.isCancelled();
-            }
-        };
+        return task == null ? TaskHandle.NONE : task::cancel;
     }
 }

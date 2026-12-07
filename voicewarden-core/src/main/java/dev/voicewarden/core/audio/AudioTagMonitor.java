@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 public final class AudioTagMonitor {
 
@@ -66,14 +67,12 @@ public final class AudioTagMonitor {
 
     public void sweep(Instant now) {
         MusicSpamConfig current = config;
-        Instant musicCutoff = now.minusSeconds(current.detectionWindowSeconds());
-        pruneMap(musicSlices, musicCutoff);
+        pruneMap(musicSlices, MusicSlice::at, now.minusSeconds(current.detectionWindowSeconds()));
         Instant musicCooldownCutoff = now.minus(current.cooldown());
         musicCooldowns.values().removeIf(last -> !last.isAfter(musicCooldownCutoff));
 
         MusicSpamConfig.SoundEffects sfx = current.soundEffects();
-        Instant sfxCutoff = now.minusSeconds(sfx.windowSeconds());
-        pruneSfxMap(sfxHits, sfxCutoff);
+        pruneMap(sfxHits, SfxHit::at, now.minusSeconds(sfx.windowSeconds()));
         Instant sfxCooldownCutoff = now.minus(sfx.cooldown());
         sfxCooldowns.values().removeIf(last -> !last.isAfter(sfxCooldownCutoff));
     }
@@ -122,7 +121,7 @@ public final class AudioTagMonitor {
                 triggered[0] = new AcousticAbuseEvent(
                         playerId,
                         AcousticAbuseEvent.Kind.MUSIC,
-                        peakRms(pcm),
+                        AudioFormat.peakRms16k(pcm),
                         0.0,
                         totalMs,
                         pcm,
@@ -185,7 +184,7 @@ public final class AudioTagMonitor {
                 triggered[0] = new AcousticAbuseEvent(
                         playerId,
                         AcousticAbuseEvent.Kind.SOUND_EFFECT,
-                        peakRms(pcm),
+                        AudioFormat.peakRms16k(pcm),
                         0.0,
                         result.durationMs(),
                         pcm,
@@ -209,39 +208,12 @@ public final class AudioTagMonitor {
         return last != null && now.isBefore(last.plus(cooldown));
     }
 
-    private static void pruneMap(Map<UUID, Deque<MusicSlice>> map, Instant cutoff) {
+    private static <T> void pruneMap(Map<UUID, Deque<T>> map, Function<T, Instant> at, Instant cutoff) {
         map.forEach((id, ignored) -> map.computeIfPresent(id, (key, deque) -> {
-            while (!deque.isEmpty() && deque.peekFirst().at().isBefore(cutoff)) {
+            while (!deque.isEmpty() && at.apply(deque.peekFirst()).isBefore(cutoff)) {
                 deque.pollFirst();
             }
             return deque.isEmpty() ? null : deque;
         }));
-    }
-
-    private static void pruneSfxMap(Map<UUID, Deque<SfxHit>> map, Instant cutoff) {
-        map.forEach((id, ignored) -> map.computeIfPresent(id, (key, deque) -> {
-            while (!deque.isEmpty() && deque.peekFirst().at().isBefore(cutoff)) {
-                deque.pollFirst();
-            }
-            return deque.isEmpty() ? null : deque;
-        }));
-    }
-
-    private static double peakRms(short[] pcm) {
-        if (pcm.length == 0) {
-            return 0.0;
-        }
-        int block = AcousticAbuseDetector.BLOCK_SAMPLES;
-        double peak = 0;
-        for (int pos = 0; pos < pcm.length; pos += block) {
-            int end = Math.min(pcm.length, pos + block);
-            long sumSq = 0;
-            for (int i = pos; i < end; i++) {
-                int s = pcm[i];
-                sumSq += (long) s * s;
-            }
-            peak = Math.max(peak, Math.sqrt((double) sumSq / (end - pos)));
-        }
-        return peak;
     }
 }

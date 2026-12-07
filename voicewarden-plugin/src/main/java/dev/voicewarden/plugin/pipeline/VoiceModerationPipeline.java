@@ -6,6 +6,7 @@ import dev.voicewarden.api.VoiceAction;
 import dev.voicewarden.api.VoiceMuteRecord;
 import dev.voicewarden.api.event.VoiceFlagEvent;
 import dev.voicewarden.api.event.VoiceStrikeEvent;
+import dev.voicewarden.core.audio.AbusePolicy;
 import dev.voicewarden.core.audio.AcousticAbuseEvent;
 import dev.voicewarden.core.audio.AudioEventSink;
 import dev.voicewarden.core.audio.AudioTagMonitor;
@@ -35,7 +36,6 @@ import dev.voicewarden.core.moderation.EscalationStep;
 import dev.voicewarden.core.moderation.MatchedWord;
 import dev.voicewarden.core.moderation.ModerationDecision;
 import dev.voicewarden.core.moderation.ModerationEngine;
-import dev.voicewarden.core.moderation.MuteLadder;
 import dev.voicewarden.core.moderation.MuteLadderSettings;
 import dev.voicewarden.core.moderation.ViolationCategory;
 import dev.voicewarden.core.moderation.TranscriptBuffer;
@@ -43,7 +43,6 @@ import dev.voicewarden.core.moderation.TranscriptEntry;
 import dev.voicewarden.core.wordlist.WordMatch;
 import dev.voicewarden.core.wordlist.WordlistMatchResult;
 import dev.voicewarden.core.wordlist.WordlistRegistry;
-import dev.voicewarden.plugin.mute.EventDispatcher;
 import dev.voicewarden.plugin.mute.NativeMuteService;
 import dev.voicewarden.plugin.mute.PlayerDirectory;
 import dev.voicewarden.plugin.mute.StrikeCountCache;
@@ -135,17 +134,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults(), false);
         }
 
-        public Settings(
-                boolean doubleCheck,
-                String appealUrl,
-                int maxUtteranceSamples,
-                String serverId,
-                MicSpamConfig micSpam,
-                SoundboardSpamConfig soundboardSpam,
-                MusicSpamConfig musicSpam) {
-            this(doubleCheck, appealUrl, maxUtteranceSamples, serverId, micSpam, soundboardSpam, musicSpam, false);
-        }
-
         public static Settings from(VoiceWardenConfig config) {
             return new Settings(
                     config.engine().doubleCheckActive(),
@@ -160,10 +148,29 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private enum AbuseCategory {
-        MIC_SPAM,
-        SOUNDBOARD,
-        MUSIC,
-        SOUND_EFFECT;
+        MIC_SPAM(MessageKey.ALERTS_MIC_SPAM, MessageKey.MIC_SPAM_WARNING, MIC_SPAM_MUTE_REASON),
+        SOUNDBOARD(MessageKey.ALERTS_SOUNDBOARD_SPAM, MessageKey.SOUNDBOARD_WARNING, SOUNDBOARD_MUTE_REASON),
+        MUSIC(MessageKey.ALERTS_MUSIC_SPAM, MessageKey.MUSIC_WARNING, MUSIC_MUTE_REASON),
+        SOUND_EFFECT(MessageKey.ALERTS_SOUND_EFFECT_SPAM, MessageKey.SOUND_EFFECT_WARNING, SOUND_EFFECT_MUTE_REASON);
+
+        final MessageKey alertKey;
+        final MessageKey warningKey;
+        final String muteReason;
+
+        AbuseCategory(MessageKey alertKey, MessageKey warningKey, String muteReason) {
+            this.alertKey = alertKey;
+            this.warningKey = warningKey;
+            this.muteReason = muteReason;
+        }
+
+        AbusePolicy.Owner config(Settings s) {
+            return switch (this) {
+                case MIC_SPAM -> s.micSpam();
+                case SOUNDBOARD -> s.soundboardSpam();
+                case MUSIC -> s.musicSpam();
+                case SOUND_EFFECT -> s.musicSpam().soundEffects();
+            };
+        }
 
         static AbuseCategory of(AcousticAbuseEvent.Kind kind) {
             return switch (kind) {
@@ -196,18 +203,10 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
         public String summary(boolean engineConnected) {
             List<String> enabled = new ArrayList<>(4);
-            if (micSpam) {
-                enabled.add("mic spam");
-            }
-            if (soundboard) {
-                enabled.add("soundboard");
-            }
-            if (music) {
-                enabled.add("music");
-            }
-            if (soundEffects && soundEffectTagCount > 0) {
-                enabled.add("sound effects (" + soundEffectTagCount + " tags)");
-            }
+            if (micSpam) enabled.add("mic spam");
+            if (soundboard) enabled.add("soundboard");
+            if (music) enabled.add("music");
+            if (soundEffects && soundEffectTagCount > 0) enabled.add("sound effects (" + soundEffectTagCount + " tags)");
             if (enabled.isEmpty()) {
                 return "off";
             }
@@ -218,11 +217,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             if (!engineConnected) {
                 return joined + " (engine disconnected; " + taggingModel + " inactive)";
             }
-            String suffix = " via " + taggingModel;
-            if (tagsProcessed > 0) {
-                suffix += ", " + tagsProcessed + " slices tagged";
-            }
-            return joined + suffix;
+            return joined + " via " + taggingModel + (tagsProcessed > 0 ? ", " + tagsProcessed + " slices tagged" : "");
         }
     }
 
@@ -244,25 +239,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
         public Status {
             audioGuard = audioGuard == null ? AudioGuardStatus.NONE : audioGuard;
-        }
-
-        public Status(
-                boolean engineConnected,
-                String engineProfile,
-                String engineVersion,
-                double engineLatencyMs,
-                boolean doubleCheck,
-                int liveBuffers,
-                int cachedUtterances,
-                int pendingVerifications,
-                long transcripts,
-                long flags,
-                long actions,
-                long unconfirmed,
-                int debugTargets) {
-            this(engineConnected, engineProfile, engineVersion, engineLatencyMs, doubleCheck, liveBuffers,
-                    cachedUtterances, pendingVerifications, transcripts, flags, actions, unconfirmed, debugTargets,
-                    AudioGuardStatus.NONE);
         }
     }
 
@@ -339,7 +315,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     private final SpeakerContextTracker speakers;
     private final StrikeCountCache strikeCounts;
     private final NativeMuteService mutes;
-    private final EventDispatcher asyncEvents;
     private final Consumer<Event> callEvent;
     private final BooleanSupplier primaryThread;
     private final Consumer<String> consoleCommand;
@@ -380,7 +355,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             SpeakerContextTracker speakers,
             StrikeCountCache strikeCounts,
             NativeMuteService mutes,
-            EventDispatcher asyncEvents,
             Consumer<Event> callEvent,
             BooleanSupplier primaryThread,
             Consumer<String> consoleCommand,
@@ -396,7 +370,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         this.speakers = Objects.requireNonNull(speakers, "speakers");
         this.strikeCounts = Objects.requireNonNull(strikeCounts, "strikeCounts");
         this.mutes = Objects.requireNonNull(mutes, "mutes");
-        this.asyncEvents = Objects.requireNonNull(asyncEvents, "asyncEvents");
         this.callEvent = Objects.requireNonNull(callEvent, "callEvent");
         this.primaryThread = Objects.requireNonNull(primaryThread, "primaryThread");
         this.consoleCommand = Objects.requireNonNull(consoleCommand, "consoleCommand");
@@ -429,10 +402,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         this.settings = Objects.requireNonNull(newSettings, "newSettings");
         this.services = Objects.requireNonNull(newServices, "newServices");
         this.tagMonitor.updateConfig(newSettings.musicSpam());
-    }
-
-    public Settings settings() {
-        return settings;
     }
 
     public Services services() {
@@ -640,11 +609,16 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         retryOnFinal.removeExpired();
         tagMonitor.sweep(now);
         Settings current = settings;
+        Duration maxWindow = Duration.ZERO;
         for (AbuseCategory category : AbuseCategory.values()) {
-            Instant cooledDown = now.minus(cooldownFor(category, current));
+            AbusePolicy.Owner cfg = category.config(current);
+            Instant cooledDown = now.minus(cfg.cooldown());
             abuseCooldowns.get(category).values().removeIf(last -> !last.isAfter(cooledDown));
+            if (cfg.escalationWindow().compareTo(maxWindow) > 0) {
+                maxWindow = cfg.escalationWindow();
+            }
         }
-        Instant hitCutoff = now.minus(maxEscalationWindow(current));
+        Instant hitCutoff = now.minus(maxWindow);
         audioSpamHits.forEach((id, ignored) -> audioSpamHits.computeIfPresent(id, (key, history) -> {
             while (!history.isEmpty() && !history.peekFirst().isAfter(hitCutoff)) {
                 history.pollFirst();
@@ -727,42 +701,27 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         }
         Settings current = settings;
         AbuseCategory category = AbuseCategory.of(event.kind());
-        if (!isEnabled(category, current) || mutes.isMuted(event.playerId())) {
+        AbusePolicy.Owner cfg = category.config(current);
+        if (!cfg.enabled() || mutes.isMuted(event.playerId())) {
             return;
         }
-        if (checkCooldown && !claimAbuseCooldown(category, event.playerId(), current)) {
+        Duration cooldown = category == AbuseCategory.MIC_SPAM
+                ? cfg.cooldown().minusMillis(current.micSpam().minDurationMs()) : cfg.cooldown();
+        if (checkCooldown && !claimCooldown(abuseCooldowns.get(category), event.playerId(), cooldown)) {
             return;
         }
-        if (!claimAcousticDedup(event.playerId())) {
+        if (!claimCooldown(lastAudioAction, event.playerId(), ACOUSTIC_DEDUP_WINDOW)) {
             return;
         }
         notifyAcousticDebug(event);
         scheduler.runAsync(() -> handleAcousticAbuse(event, category, current));
     }
 
-    private boolean claimAcousticDedup(UUID playerId) {
+    private boolean claimCooldown(Map<UUID, Instant> map, UUID playerId, Duration window) {
         Instant now = clock.instant();
         AtomicBoolean fresh = new AtomicBoolean();
-        lastAudioAction.compute(playerId, (id, last) -> {
-            if (last != null && now.isBefore(last.plus(ACOUSTIC_DEDUP_WINDOW))) {
-                return last;
-            }
-            fresh.set(true);
-            return now;
-        });
-        return fresh.get();
-    }
-
-    private boolean claimAbuseCooldown(AbuseCategory category, UUID playerId, Settings current) {
-        Instant now = clock.instant();
-        AtomicBoolean fresh = new AtomicBoolean();
-        Duration cooldown = cooldownFor(category, current);
-        if (category == AbuseCategory.MIC_SPAM) {
-            cooldown = cooldown.minusMillis(current.micSpam().minDurationMs());
-        }
-        Duration effective = cooldown;
-        abuseCooldowns.get(category).compute(playerId, (id, last) -> {
-            if (last != null && now.isBefore(last.plus(effective))) {
+        map.compute(playerId, (id, last) -> {
+            if (last != null && now.isBefore(last.plus(window))) {
                 return last;
             }
             fresh.set(true);
@@ -773,7 +732,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
     private int recordAbuseHit(AbuseCategory category, UUID playerId, Settings current) {
         Instant now = clock.instant();
-        Instant cutoff = now.minus(escalationWindowFor(category, current));
+        Instant cutoff = now.minus(category.config(current).escalationWindow());
         int[] count = new int[1];
         audioSpamHits.compute(playerId, (id, history) -> {
             Deque<Instant> hits = history != null ? history : new ArrayDeque<>();
@@ -792,50 +751,39 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             return;
         }
         Services current = services;
+        AbusePolicy.Owner cfg = category.config(currentSettings);
         UUID playerId = event.playerId();
         String playerName = nameOf(playerId);
         int hitNumber = recordAbuseHit(category, playerId, currentSettings);
-        EscalationStep step = stepForHit(category, hitNumber, currentSettings);
+        EscalationStep step = cfg.stepForHit(hitNumber);
         VoiceAction action = step.action();
         ViolationCategory violationCategory = ViolationCategory.of(event.kind());
         flagCount.incrementAndGet();
         actionCount.incrementAndGet();
-        MessageKey alertKey = alertKeyFor(category);
         Map<String, String> values = alertValuesFor(event, category, playerName, action);
-        alertStaff(alertKey, values);
-        logger.info(messages.plain(alertKey, values).replaceAll("\\s+", " ").trim());
+        alertStaff(category.alertKey, values);
+        logger.info(messages.plain(category.alertKey, values).replaceAll("\\s+", " ").trim());
         if (step.isCommand()) {
-            String expanded = CustomCommandPlanner.interpolate(
-                    step.commandTemplate().orElseThrow(),
-                    playerName,
-                    "",
-                    "",
-                    muteReasonFor(category),
-                    violationCategory.configKey());
-            scheduler.runGlobal(() -> {
-                try {
-                    consoleCommand.accept(expanded);
-                } catch (RuntimeException e) {
-                    logger.log(Level.WARNING, "Custom command failed: " + expanded, e);
-                }
-            });
+            runConsoleCommand(CustomCommandPlanner.interpolate(
+                    step.commandTemplate().orElseThrow(), playerName, "", "",
+                    category.muteReason, violationCategory.configKey()));
         } else {
             switch (action) {
                 case REPORT -> {
                 }
-                case WARN -> tellPlayer(playerId, warningKeyFor(category), Map.of("player", playerName));
+                case WARN -> tellPlayer(playerId, category.warningKey, Map.of("player", playerName));
                 case MUTE -> {
-                    if (hitNumber >= stepCount(category, currentSettings)) {
+                    if (hitNumber >= cfg.escalationSteps().size()) {
                         audioSpamHits.remove(playerId);
                     }
                     lastAudioAction.remove(playerId);
                     Duration duration = resolveAudioMuteDuration(step, violationCategory, playerId, current);
-                    autoMute(playerId, playerName, duration, muteReasonFor(category), violationCategory.configKey(),
+                    autoMute(playerId, playerName, duration, category.muteReason, violationCategory.configKey(),
                             "", event.pcm16k(), current, List.of());
                 }
             }
         }
-        if (notifyDiscordFor(category, currentSettings)) {
+        if (cfg.notifyDiscord()) {
             send(current.discord().sendMicSpam(MicSpamWebhookPayload.of(event, playerName, action, clock.instant())),
                     event.kind().label());
         }
@@ -846,7 +794,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (step.customDuration()) {
             return step.duration();
         }
-        MuteLadder ladder = current.moderation().ladder();
+        MuteLadderSettings ladder = current.moderation().ladder();
         Instant now = clock.instant();
         String scopeCategory = ladder.scope() == MuteLadderSettings.Scope.CATEGORY ? category.configKey() : null;
         int priorMutes = current.moderation().strikes()
@@ -855,42 +803,35 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private Map<String, String> alertValuesFor(
-            AcousticAbuseEvent event,
-            AbuseCategory category,
-            String playerName,
-            VoiceAction action) {
-        String actionName = action.name().toLowerCase(Locale.ROOT);
+            AcousticAbuseEvent event, AbuseCategory category, String playerName, VoiceAction action) {
+        Map<String, String> values = new HashMap<>();
+        values.put("player", playerName);
+        values.put("action", action.name().toLowerCase(Locale.ROOT));
+        values.put("server", settings.serverId());
         String duration = String.format(Locale.ROOT, "%.1fs", event.durationMs() / 1000.0);
-        return switch (category) {
-            case MIC_SPAM -> Map.of(
-                    "player", playerName,
-                    "kind", event.kind().label(),
-                    "peak", percent(AcousticAbuseEvent.peakLevel(event.peakRms())),
-                    "clipping", percent(event.clippingRatio()),
-                    "duration", duration,
-                    "action", actionName,
-                    "server", settings.serverId());
-            case SOUNDBOARD -> Map.of(
-                    "player", playerName,
-                    "count", Integer.toString(event.hitCount()),
-                    "similarity", percent(event.score()),
-                    "duration", duration,
-                    "action", actionName,
-                    "server", settings.serverId());
-            case MUSIC -> Map.of(
-                    "player", playerName,
-                    "confidence", percent(event.score()),
-                    "duration", duration,
-                    "action", actionName,
-                    "server", settings.serverId());
-            case SOUND_EFFECT -> Map.of(
-                    "player", playerName,
-                    "tag", shortTagLabel(event.detail()),
-                    "confidence", percent(event.score()),
-                    "count", Integer.toString(event.hitCount()),
-                    "action", actionName,
-                    "server", settings.serverId());
-        };
+        switch (category) {
+            case MIC_SPAM -> {
+                values.put("kind", event.kind().label());
+                values.put("peak", percent(AcousticAbuseEvent.peakLevel(event.peakRms())));
+                values.put("clipping", percent(event.clippingRatio()));
+                values.put("duration", duration);
+            }
+            case SOUNDBOARD -> {
+                values.put("count", Integer.toString(event.hitCount()));
+                values.put("similarity", percent(event.score()));
+                values.put("duration", duration);
+            }
+            case MUSIC -> {
+                values.put("confidence", percent(event.score()));
+                values.put("duration", duration);
+            }
+            case SOUND_EFFECT -> {
+                values.put("tag", shortTagLabel(event.detail()));
+                values.put("confidence", percent(event.score()));
+                values.put("count", Integer.toString(event.hitCount()));
+            }
+        }
+        return values;
     }
 
     private static String shortTagLabel(String raw) {
@@ -909,103 +850,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         return trimmed.isEmpty() ? "sound effect" : trimmed;
     }
 
-    private static Duration maxEscalationWindow(Settings current) {
-        Duration max = current.micSpam().window();
-        if (current.soundboardSpam().escalationWindow().compareTo(max) > 0) {
-            max = current.soundboardSpam().escalationWindow();
-        }
-        if (current.musicSpam().escalationWindow().compareTo(max) > 0) {
-            max = current.musicSpam().escalationWindow();
-        }
-        if (current.musicSpam().soundEffects().escalationWindow().compareTo(max) > 0) {
-            max = current.musicSpam().soundEffects().escalationWindow();
-        }
-        return max;
-    }
-
-    private static boolean isEnabled(AbuseCategory category, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().enabled();
-            case SOUNDBOARD -> current.soundboardSpam().enabled();
-            case MUSIC -> current.musicSpam().enabled();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().enabled();
-        };
-    }
-
-    private static Duration cooldownFor(AbuseCategory category, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().cooldown();
-            case SOUNDBOARD -> current.soundboardSpam().cooldown();
-            case MUSIC -> current.musicSpam().cooldown();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().cooldown();
-        };
-    }
-
-    private static Duration escalationWindowFor(AbuseCategory category, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().window();
-            case SOUNDBOARD -> current.soundboardSpam().escalationWindow();
-            case MUSIC -> current.musicSpam().escalationWindow();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().escalationWindow();
-        };
-    }
-
-    private static EscalationStep stepForHit(AbuseCategory category, int hitNumber, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().stepForHit(hitNumber);
-            case SOUNDBOARD -> current.soundboardSpam().stepForHit(hitNumber);
-            case MUSIC -> current.musicSpam().stepForHit(hitNumber);
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().stepForHit(hitNumber);
-        };
-    }
-
-    private static int stepCount(AbuseCategory category, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().escalationSteps().size();
-            case SOUNDBOARD -> current.soundboardSpam().escalationSteps().size();
-            case MUSIC -> current.musicSpam().escalationSteps().size();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().escalationSteps().size();
-        };
-    }
-
-    private static boolean notifyDiscordFor(AbuseCategory category, Settings current) {
-        return switch (category) {
-            case MIC_SPAM -> current.micSpam().notifyDiscord();
-            case SOUNDBOARD -> current.soundboardSpam().notifyDiscord();
-            case MUSIC -> current.musicSpam().notifyDiscord();
-            case SOUND_EFFECT -> current.musicSpam().soundEffects().notifyDiscord();
-        };
-    }
-
-    private static MessageKey alertKeyFor(AbuseCategory category) {
-        return switch (category) {
-            case MIC_SPAM -> MessageKey.ALERTS_MIC_SPAM;
-            case SOUNDBOARD -> MessageKey.ALERTS_SOUNDBOARD_SPAM;
-            case MUSIC -> MessageKey.ALERTS_MUSIC_SPAM;
-            case SOUND_EFFECT -> MessageKey.ALERTS_SOUND_EFFECT_SPAM;
-        };
-    }
-
-    private static MessageKey warningKeyFor(AbuseCategory category) {
-        return switch (category) {
-            case MIC_SPAM -> MessageKey.MIC_SPAM_WARNING;
-            case SOUNDBOARD -> MessageKey.SOUNDBOARD_WARNING;
-            case MUSIC -> MessageKey.MUSIC_WARNING;
-            case SOUND_EFFECT -> MessageKey.SOUND_EFFECT_WARNING;
-        };
-    }
-
-    private static String muteReasonFor(AbuseCategory category) {
-        return switch (category) {
-            case MIC_SPAM -> MIC_SPAM_MUTE_REASON;
-            case SOUNDBOARD -> SOUNDBOARD_MUTE_REASON;
-            case MUSIC -> MUSIC_MUTE_REASON;
-            case SOUND_EFFECT -> SOUND_EFFECT_MUTE_REASON;
-        };
-    }
-
     private static String percent(double ratio) {
-        return Math.round(Math.max(0, Math.min(1, ratio)) * 100) + "%";
+        return Math.round(Math.clamp(ratio, 0.0, 1.0) * 100) + "%";
     }
 
     private boolean claim(UtteranceKey key, List<String> words, DetectionPhase phase) {
@@ -1022,14 +868,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             }
         }
         return fresh.get();
-    }
-
-    private void unclaim(UtteranceKey key, List<String> words) {
-        handled.update(key, ignored -> new LinkedHashSet<>(), seen -> {
-            Set<String> next = new LinkedHashSet<>(seen);
-            words.forEach(next::remove);
-            return next;
-        });
     }
 
     private void attachFinalBackup(Hit backup) {
@@ -1248,35 +1086,26 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         Detection detection = new Detection(hit.key().playerId(), hit.playerName(), Long.toString(hit.key().utteranceId()),
                 hit.phase(), hit.transcript(), hit.matches(), state);
         flagCount.incrementAndGet();
-        Runnable continuation = () -> scheduler.runAsync(() -> act(hit, detection));
         Optional<Player> online = players.online(hit.key().playerId());
-        if (online.isPresent()) {
-            Player player = online.get();
-            AtomicBoolean fired = new AtomicBoolean();
-            Runnable retired = () -> {
-                if (fired.compareAndSet(false, true)) {
-                    scheduler.runAsync(() -> {
-                        if (fireFlagEvent(detection, true)) {
-                            act(hit, detection);
-                        }
-                    });
-                }
-            };
-            TaskHandle handle = scheduler.runForEntity(player, () -> {
-                if (fired.compareAndSet(false, true) && fireFlagEvent(detection, !primaryThread.getAsBoolean())) {
-                    continuation.run();
-                }
-            }, retired);
-            if (handle != TaskHandle.NONE || fired.get()) {
-                return;
-            }
-            if (fired.compareAndSet(false, true) && fireFlagEvent(detection, true)) {
+        if (online.isEmpty()) {
+            if (fireFlagEvent(detection, true)) {
                 act(hit, detection);
             }
             return;
         }
-        if (fireFlagEvent(detection, true)) {
-            act(hit, detection);
+        AtomicBoolean fired = new AtomicBoolean();
+        Runnable fireAsync = () -> {
+            if (fired.compareAndSet(false, true) && fireFlagEvent(detection, true)) {
+                act(hit, detection);
+            }
+        };
+        TaskHandle handle = scheduler.runForEntity(online.get(), () -> {
+            if (fired.compareAndSet(false, true) && fireFlagEvent(detection, !primaryThread.getAsBoolean())) {
+                scheduler.runAsync(() -> act(hit, detection));
+            }
+        }, () -> scheduler.runAsync(fireAsync));
+        if (handle == TaskHandle.NONE && !fired.get()) {
+            fireAsync.run();
         }
     }
 
@@ -1333,9 +1162,10 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         FlagSeverity severity = decision.severity().orElse(FlagSeverity.MILD);
         strikeCounts.put(playerId, decision.strikeCount());
         if (decision.strikeRecorded()) {
-            asyncEvents.callAsync(new VoiceStrikeEvent(playerId, detection.playerName(), severity, decision.strikeCount(),
+            VoiceStrikeEvent event = new VoiceStrikeEvent(playerId, detection.playerName(), severity, decision.strikeCount(),
                     current.moderation().settings().flagThreshold(), decision.action().orElse(VoiceAction.REPORT),
-                    detection.transcript(), detection.matchedWords()));
+                    detection.transcript(), detection.matchedWords());
+            scheduler.runAsync(() -> callEvent.accept(event));
         }
         boolean sendDiscordFlag = decision.discordAlert()
                 && (decision.action().orElse(null) != VoiceAction.REPORT || settings.discordNotifyReportOnly());
@@ -1352,28 +1182,25 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             tellPlayer(playerId, MessageKey.WARN_MESSAGE, Map.of("words", values.get("words"), "player", detection.playerName()));
         }
         if (decision.mute()) {
-            mute(hit, decision, current, context);
+            short[] pcm = hit.pcm().length > 0 ? hit.pcm() : audioFor(hit.key());
+            String category = decision.severity().map(s -> ViolationCategory.of(s).configKey()).orElse(null);
+            autoMute(playerId, detection.playerName(), decision.muteDuration().orElse(null), AUTO_MUTE_REASON,
+                    category, detection.transcript(), pcm, current, context);
         }
-        for (String command : decision.commandPlan().commands()) {
-            scheduler.runGlobal(() -> {
-                try {
-                    consoleCommand.accept(command);
-                } catch (RuntimeException e) {
-                    logger.log(Level.WARNING, "Custom command failed: " + command, e);
-                }
-            });
-        }
+        decision.commandPlan().commands().forEach(this::runConsoleCommand);
         if (sendDiscordFlag) {
             send(current.discord().sendFlag(flagPayload(hit, decision, detection.confirmation(), decision.action().orElse(null), context)), "flag");
         }
     }
 
-    private void mute(Hit hit, ModerationDecision decision, Services current, List<ConversationLine> context) {
-        Detection detection = decision.detection();
-        short[] pcm = hit.pcm().length > 0 ? hit.pcm() : audioFor(hit.key());
-        String category = decision.severity().map(severity -> ViolationCategory.of(severity).configKey()).orElse(null);
-        autoMute(detection.playerId(), detection.playerName(), decision.muteDuration().orElse(null), AUTO_MUTE_REASON,
-                category, detection.transcript(), pcm, current, context);
+    private void runConsoleCommand(String command) {
+        scheduler.runGlobal(() -> {
+            try {
+                consoleCommand.accept(command);
+            } catch (RuntimeException e) {
+                logger.log(Level.WARNING, "Custom command failed: " + command, e);
+            }
+        });
     }
 
     private void autoMute(
@@ -1391,7 +1218,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     if (error != null) {
                         logger.log(Level.WARNING, "Could not voice-mute " + playerName, error);
                     } else if (record != null) {
-                        sendMuteWebhook(current, record, transcript, pcm, context);
+                        send(current.discord().sendMute(MuteWebhookPayload.muted(
+                                record, transcript, pcm.length == 0 ? null : pcm, clock.instant(), context)), "mute");
                     }
                 });
         alertStaff(MessageKey.ALERTS_MUTED, Map.of(
@@ -1402,11 +1230,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (!appealUrl.isEmpty()) {
             tellPlayer(playerId, MessageKey.APPEAL_MESSAGE, Map.of("appeal_url", appealUrl));
         }
-    }
-
-    private void sendMuteWebhook(Services current, VoiceMuteRecord record, String transcript, short[] pcm, List<ConversationLine> context) {
-        send(current.discord().sendMute(MuteWebhookPayload.muted(record, transcript, pcm.length == 0 ? null : pcm, clock.instant(), context)),
-                "mute");
     }
 
     private FlagWebhookPayload flagPayload(
@@ -1474,82 +1297,44 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private void notifyDebug(IpcMessage.TranscriptResult result, WordlistMatchResult match) {
-        Set<CommandSender> viewers = debugViewers.get(result.playerId());
-        if (viewers == null || viewers.isEmpty()) {
-            return;
-        }
-        String kind;
-        String template;
-        if (result.isVerificationResult()) {
-            kind = "verify " + result.confirmationState().name().toLowerCase(Locale.ROOT);
-            template = result.confirmationState() == ConfirmationState.CONFIRMED
-                    ? DEBUG_VERIFY_CONFIRMED_TEMPLATE
-                    : DEBUG_VERIFY_UNCONFIRMED_TEMPLATE;
-        } else {
-            kind = result.isFinal() ? "final" : "live";
-            template = DEBUG_TEMPLATE;
-        }
-        Map<String, String> values = Map.of(
-                "kind", kind + " " + result.latencyMs() + "ms",
-                "player", nameOf(result.playerId()),
-                "text", result.text().isBlank() ? "(silence)" : result.text(),
-                "words", match.hasMatches() ? "matched: " + String.join(", ", match.matchedWords()) : "");
-        for (CommandSender viewer : viewers) {
-            if (viewer instanceof Player player) {
-                scheduler.runForEntity(player, () -> player.sendMessage(debugLine(template, player, values)));
-            } else {
-                viewer.sendMessage(debugLine(template, null, values));
-            }
-        }
+        String kind = result.isVerificationResult()
+                ? "verify " + result.confirmationState().name().toLowerCase(Locale.ROOT)
+                : (result.isFinal() ? "final" : "live");
+        String template = !result.isVerificationResult() ? DEBUG_TEMPLATE
+                : (result.confirmationState() == ConfirmationState.CONFIRMED
+                        ? DEBUG_VERIFY_CONFIRMED_TEMPLATE : DEBUG_VERIFY_UNCONFIRMED_TEMPLATE);
+        sendDebug(result.playerId(), template, kind + " " + result.latencyMs() + "ms",
+                result.text().isBlank() ? "(silence)" : result.text(),
+                match.hasMatches() ? "matched: " + String.join(", ", match.matchedWords()) : "");
     }
 
     private void notifyTagDebug(IpcMessage.AudioTagResult result) {
-        Set<CommandSender> viewers = debugViewers.get(result.playerId());
-        if (viewers == null || viewers.isEmpty()) {
-            return;
-        }
-        String summary = result.topTags().stream()
-                .limit(3)
+        String summary = result.topTags().stream().limit(3)
                 .map(tag -> tag.name() + " " + percent(tag.score()))
-                .reduce((a, b) -> a + ", " + b)
-                .orElse("(none)");
-        Map<String, String> values = Map.of(
-                "kind", "tags " + result.latencyMs() + "ms",
-                "player", nameOf(result.playerId()),
-                "text", summary,
-                "words", result.musicScore() >= settings.musicSpam().threshold()
-                        ? "music " + percent(result.musicScore()) : "");
-        for (CommandSender viewer : viewers) {
-            if (viewer instanceof Player player) {
-                scheduler.runForEntity(player, () -> player.sendMessage(debugLine(DEBUG_TEMPLATE, player, values)));
-            } else {
-                viewer.sendMessage(debugLine(DEBUG_TEMPLATE, null, values));
-            }
-        }
+                .reduce((a, b) -> a + ", " + b).orElse("(none)");
+        sendDebug(result.playerId(), DEBUG_TEMPLATE, "tags " + result.latencyMs() + "ms", summary,
+                result.musicScore() >= settings.musicSpam().threshold() ? "music " + percent(result.musicScore()) : "");
     }
 
     private void notifyAcousticDebug(AcousticAbuseEvent event) {
-        Set<CommandSender> viewers = debugViewers.get(event.playerId());
+        String info = event.detail().isBlank() ? event.kind().label() : event.kind().label() + " (" + event.detail() + ")";
+        sendDebug(event.playerId(), DEBUG_TEMPLATE, "audio", info,
+                event.score() > 0 ? percent(event.score()) : percent(AcousticAbuseEvent.peakLevel(event.peakRms())));
+    }
+
+    private void sendDebug(UUID playerId, String template, String kind, String text, String words) {
+        Set<CommandSender> viewers = debugViewers.get(playerId);
         if (viewers == null || viewers.isEmpty()) {
             return;
         }
-        String info = event.detail().isBlank() ? event.kind().label() : event.kind().label() + " (" + event.detail() + ")";
-        Map<String, String> values = Map.of(
-                "kind", "audio",
-                "player", nameOf(event.playerId()),
-                "text", info,
-                "words", event.score() > 0 ? percent(event.score()) : percent(AcousticAbuseEvent.peakLevel(event.peakRms())));
+        Map<String, String> values = Map.of("kind", kind, "player", nameOf(playerId), "text", text, "words", words);
         for (CommandSender viewer : viewers) {
             if (viewer instanceof Player player) {
-                scheduler.runForEntity(player, () -> player.sendMessage(debugLine(DEBUG_TEMPLATE, player, values)));
+                scheduler.runForEntity(player, () -> player.sendMessage(messages.renderTemplate(template, player, values)));
             } else {
-                viewer.sendMessage(debugLine(DEBUG_TEMPLATE, null, values));
+                viewer.sendMessage(messages.renderTemplate(template, null, values));
             }
         }
-    }
-
-    private Component debugLine(String template, @Nullable Player viewer, Map<String, String> values) {
-        return messages.renderTemplate(template, viewer, values);
     }
 
     private String nameOf(UUID playerId) {
@@ -1557,15 +1342,11 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private static List<MatchedWord> toMatches(WordlistMatchResult match) {
-        Map<String, MatchedWord> words = new HashMap<>();
+        Map<String, MatchedWord> words = new LinkedHashMap<>();
         for (WordMatch hit : match.matches()) {
             words.merge(hit.word(), new MatchedWord(hit.word(), hit.severity()),
                     (a, b) -> a.severity().isAtLeast(b.severity()) ? a : b);
         }
-        List<MatchedWord> ordered = new ArrayList<>();
-        for (String word : match.matchedWords()) {
-            ordered.add(words.get(word));
-        }
-        return ordered;
+        return List.copyOf(words.values());
     }
 }

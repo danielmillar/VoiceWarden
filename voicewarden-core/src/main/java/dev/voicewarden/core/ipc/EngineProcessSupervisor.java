@@ -138,7 +138,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         }
         boolean shutdownSent = currentClient != null && currentClient.sendShutdown();
         if (current != null) {
-            stopProcess(current, shutdownSent && waitForExit(current, config.shutdownGrace()));
+            stopProcess(current, shutdownSent && waitForExit(current, config.supervision().shutdownGrace()));
         }
         if (currentClient != null) {
             currentClient.close();
@@ -146,7 +146,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         if (monitorThread != null) {
             monitorThread.interrupt();
             try {
-                monitorThread.join(config.shutdownGrace().toMillis() + 1_000);
+                monitorThread.join(config.supervision().shutdownGrace().toMillis() + 1_000);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -246,7 +246,8 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     }
 
     private EngineClient awaitConnection(Process child) throws InterruptedException, EngineFailure {
-        long deadline = System.nanoTime() + config.startupTimeout().toNanos();
+        EngineProcessConfig.Supervision sup = config.supervision();
+        long deadline = System.nanoTime() + sup.startupTimeout().toNanos();
         IOException last = null;
         while (!isClosed()) {
             if (!child.isAlive()) {
@@ -254,11 +255,11 @@ public final class EngineProcessSupervisor implements AutoCloseable {
             }
             if (System.nanoTime() > deadline) {
                 throw new EngineFailure("engine did not accept an IPC connection within "
-                        + config.startupTimeout().toMillis() + " ms"
+                        + sup.startupTimeout().toMillis() + " ms"
                         + (last == null ? "" : " (last error: " + last.getMessage() + ")"));
             }
             try {
-                return EngineClient.connect(config.endpoint(), token, config.handshakeTimeout(), results);
+                return EngineClient.connect(config.endpoint(), token, sup.handshakeTimeout(), results);
             } catch (IpcAuthException e) {
                 throw new EngineFailure("engine authentication failed: " + e.getMessage());
             } catch (IOException e) {
@@ -270,8 +271,8 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     }
 
     private String watch(Process child, EngineClient connected) throws InterruptedException {
-        long intervalNanos = Math.max(1L, config.heartbeatInterval().toNanos());
-        int maxMissed = config.maxMissedHeartbeats();
+        long intervalNanos = Math.max(1L, config.supervision().heartbeatInterval().toNanos());
+        int maxMissed = config.supervision().maxMissedHeartbeats();
         long lastSeenPongNanos = connected.lastPongNanos();
         int missed = 0;
         while (!isClosed()) {
@@ -303,7 +304,8 @@ public final class EngineProcessSupervisor implements AutoCloseable {
 
     private boolean scheduleRestart(String reason) throws InterruptedException {
         long now = System.nanoTime();
-        long windowNanos = config.restartWindow().toNanos();
+        EngineProcessConfig.Supervision sup = config.supervision();
+        long windowNanos = sup.restartWindow().toNanos();
         int recent;
         String gaveUp = null;
         synchronized (lock) {
@@ -311,9 +313,9 @@ public final class EngineProcessSupervisor implements AutoCloseable {
                 restartTimesNanos.removeFirst();
             }
             recent = restartTimesNanos.size();
-            if (recent >= config.maxRestartsInWindow()) {
+            if (recent >= sup.maxRestartsInWindow()) {
                 state = State.FAILED;
-                gaveUp = "engine failed " + (recent + 1) + " times within " + config.restartWindow().toSeconds()
+                gaveUp = "engine failed " + (recent + 1) + " times within " + sup.restartWindow().toSeconds()
                         + " s; giving up (last failure: " + reason + ")";
             } else {
                 restartTimesNanos.addLast(now);
@@ -330,7 +332,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         restarts.incrementAndGet();
         Duration delay = backoff(recent);
         LOG.warn("Restarting VoiceWarden engine in {} ms (restart {} of {} allowed per {} s)",
-                delay.toMillis(), recent, config.maxRestartsInWindow(), config.restartWindow().toSeconds());
+                delay.toMillis(), recent, sup.maxRestartsInWindow(), sup.restartWindow().toSeconds());
         events.onRestartScheduled(recent, delay);
         long wakeAt = System.nanoTime() + delay.toNanos();
         synchronized (lock) {
@@ -346,9 +348,10 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     }
 
     private Duration backoff(int restartsInWindow) {
+        EngineProcessConfig.Supervision sup = config.supervision();
         int shift = Math.min(restartsInWindow - 1, 20);
-        Duration delay = config.initialBackoff().multipliedBy(1L << shift);
-        return delay.compareTo(config.maxBackoff()) > 0 ? config.maxBackoff() : delay;
+        Duration delay = sup.initialBackoff().multipliedBy(1L << shift);
+        return delay.compareTo(sup.maxBackoff()) > 0 ? sup.maxBackoff() : delay;
     }
 
     private void stopProcess(Process child, boolean exited) {
@@ -356,10 +359,11 @@ public final class EngineProcessSupervisor implements AutoCloseable {
             return;
         }
         child.destroy();
-        if (!waitForExit(child, config.shutdownGrace())) {
+        Duration grace = config.supervision().shutdownGrace();
+        if (!waitForExit(child, grace)) {
             LOG.warn("VoiceWarden engine (pid {}) ignored SIGTERM; killing it", child.pid());
             child.destroyForcibly();
-            waitForExit(child, config.shutdownGrace());
+            waitForExit(child, grace);
         }
     }
 

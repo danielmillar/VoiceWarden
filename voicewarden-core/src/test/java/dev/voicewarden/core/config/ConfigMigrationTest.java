@@ -51,7 +51,7 @@ class ConfigMigrationTest {
         assertEquals(List.of(VoiceAction.MUTE), loaded.audio().micSpam().escalation());
         assertTrue(loaded.muteLadder().overrides().containsKey(dev.voicewarden.core.moderation.ViolationCategory.MIC_SPAM));
         assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(10)),
-                new dev.voicewarden.core.moderation.MuteLadder(loaded.muteLadder())
+                loaded.muteLadder()
                         .resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.MIC_SPAM, 0));
 
         YamlUpdateResult secondPass = CommentPreservingYamlUpdater.forConfig()
@@ -96,7 +96,7 @@ class ConfigMigrationTest {
                 .containsKey(dev.voicewarden.core.moderation.ViolationCategory.MIC_SPAM));
         assertTrue(loaded.value().muteLadder().overrides()
                 .containsKey(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM));
-        var ladder = new dev.voicewarden.core.moderation.MuteLadder(loaded.value().muteLadder());
+        var ladder = loaded.value().muteLadder();
         assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(12)),
                 ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM, 0));
         assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(15)),
@@ -142,10 +142,10 @@ class ConfigMigrationTest {
                 """;
         String user = """
                 config-version: 1
-                server_id: "keep-me"
+                # keep comment
+                server_id: "keep-me" # inline
                 section:
-                  # keep comment
-                  old_key: "custom-value" # inline
+                  old_key: "custom-value"
                   overrides: {}
                 old_parent:
                   item: "moved-value"
@@ -164,10 +164,11 @@ class ConfigMigrationTest {
 
             @Override
             public void migrate(MigrationContext context) {
-                context.renameKey("section.old_key", "renamed_key");
-                context.move("old_parent.item", "moved_target.item");
+                context.stringValue("section.old_key").ifPresent(val -> context.set("section.renamed_key", "\"" + val + "\""));
+                context.remove("section.old_key");
+                context.stringValue("old_parent.item").ifPresent(val -> context.set("moved_target.item", "\"" + val + "\""));
                 context.remove("old_parent");
-                context.note("renamed old_key and moved item");
+                context.note("migrated old_key and moved item");
             }
         };
 

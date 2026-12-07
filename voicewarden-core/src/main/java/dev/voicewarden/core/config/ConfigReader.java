@@ -140,10 +140,6 @@ final class ConfigReader {
         });
     }
 
-    Duration duration(String path) {
-        return read(path, "a duration such as 30m or 24h", raw -> asString(raw).flatMap(ConfigReader::parseDuration));
-    }
-
     int color(String path) {
         return read(path, "a colour such as \"#E74C3C\"", raw -> {
             if (raw instanceof Number number) {

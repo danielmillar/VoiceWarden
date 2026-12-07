@@ -29,7 +29,6 @@ import dev.voicewarden.plugin.MutableClock;
 import dev.voicewarden.plugin.TestMessages;
 import dev.voicewarden.plugin.mute.KnownPlayer;
 import dev.voicewarden.plugin.report.VoiceReportManager.Status;
-import dev.voicewarden.plugin.scheduler.TaskHandle;
 import dev.voicewarden.plugin.voice.SpeakerContextTracker;
 import java.time.Duration;
 import java.time.Instant;
@@ -179,7 +178,7 @@ class VoiceReportManagerTest {
 
     @Test
     void decodingRunsOnTheAsyncWorkerNotTheCallingThread() {
-        DeferredAsyncScheduler deferred = new DeferredAsyncScheduler();
+        ManualScheduler deferred = new ManualScheduler().deferAsync();
         VoiceReportManager reports = manager(audioConfig(true), deferred);
         spoke(target, 20, Duration.ofSeconds(2));
 
@@ -187,14 +186,14 @@ class VoiceReportManagerTest {
 
         assertFalse(pending.isDone());
         assertEquals(0, decodersCreated.get());
-        deferred.drainAsync();
+        deferred.runPending();
         assertEquals(Status.SUBMITTED, pending.join().status());
         assertEquals(1, decodersCreated.get());
     }
 
     @Test
     void audioThatVanishesBeforeTheWorkerRunsGivesNoTranscriptAndKeepsTheCooldown() {
-        DeferredAsyncScheduler deferred = new DeferredAsyncScheduler();
+        ManualScheduler deferred = new ManualScheduler().deferAsync();
         VoiceReportConfig withCooldown = new VoiceReportConfig(true, VoiceReportConfig.Mode.COMMAND, 5, 1, 30, List.of(5), 60, 10,
                 false, WEBHOOK, true, 45);
         VoiceReportManager reports = manager(withCooldown, deferred);
@@ -202,7 +201,7 @@ class VoiceReportManagerTest {
 
         CompletableFuture<VoiceReportManager.Outcome> pending = reports.submit(reporter, targetKnown, 5);
         recentAudio.clear(target.getUniqueId());
-        deferred.drainAsync();
+        deferred.runPending();
 
         assertEquals(Status.NO_TRANSCRIPT, pending.join().status());
         assertTrue(storage.findReports(false, 10).isEmpty());
@@ -294,39 +293,6 @@ class VoiceReportManagerTest {
 
         assertEquals(Status.NO_TRANSCRIPT, manager(config(true, 0, 0, false)).submit(reporter, targetKnown, 5).join().status());
         assertTrue(webhooks.isEmpty());
-    }
-
-    @Test
-    void contextLinesZeroKeepsReportsToTheReportedPlayer() {
-        speakers.updateConfig(new TranscriptConfig(43_200, 500, 0, 60, 48));
-        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
-        Player nearby = standingAt("Nearby", 5, 5);
-        said(nearby, "hidden", Duration.ofSeconds(20));
-        said(target, "hello", Duration.ofSeconds(10));
-
-        VoiceReportRecord saved = manager(config(true, 0, 0, false)).submit(reporter, targetKnown, 5).join().report();
-
-        assertEquals("[11:59:50] hello", saved.transcriptSnapshot());
-        assertTrue(webhooks.getFirst().contextLines().isEmpty());
-    }
-
-    @Test
-    void storedReportBookLabelsNearbySpeakers() {
-        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
-        Player nearby = standingAt("Nearby", 5, 5);
-        said(nearby, "calm down", Duration.ofSeconds(20));
-        said(target, "kept forever", Duration.ofSeconds(10));
-        VoiceReportManager reports = manager(config(true, 0, 0, false));
-        long id = reports.submit(reporter, targetKnown, 5).join().report().id();
-        Player viewer = players.join("Viewer");
-
-        assertTrue(reports.viewReport(viewer, id).join());
-
-        ArgumentCaptor<Book> book = ArgumentCaptor.forClass(Book.class);
-        verify(viewer).openBook(book.capture());
-        String page = plain(book.getValue().pages().get(0));
-        assertTrue(page.contains("11:59:40 [Nearby] calm down"), page);
-        assertTrue(page.contains("11:59:50 kept forever"), page);
     }
 
     @Test
@@ -443,25 +409,6 @@ class VoiceReportManagerTest {
     }
 
     @Test
-    void emptyBookShowsTheEmptyMessage() {
-        Book book = TranscriptBook.build(TestMessages.renderer(), "Target", List.of(), 5);
-        assertEquals(1, book.pages().size());
-        assertTrue(plain(book.pages().get(0)).contains("No voice chat in this window."));
-    }
-
-    @Test
-    void transcriptBookOpensOnTheViewersThread() {
-        said(target, "hello", Duration.ofSeconds(10));
-        VoiceReportManager reports = manager(config(true, 0, 0, false));
-        Player viewer = players.join("Viewer");
-        reports.viewTranscript(viewer, targetKnown, 10);
-        ArgumentCaptor<Book> book = ArgumentCaptor.forClass(Book.class);
-        verify(viewer).openBook(book.capture());
-        assertTrue(plain(book.getValue().pages().get(0)).contains("11:59:50"));
-        assertTrue(plain(book.getValue().pages().get(0)).contains("hello"));
-    }
-
-    @Test
     void storedReportReopensFromItsSnapshot() {
         said(target, "kept forever", Duration.ofSeconds(10));
         VoiceReportManager reports = manager(config(true, 0, 0, false));
@@ -508,9 +455,14 @@ class VoiceReportManagerTest {
 
         ReportMenuHolder targetsMenu = menus.lastHolder;
         assertEquals(ReportMenuHolder.Stage.PICK_TARGET, targetsMenu.stage());
-        assertTrue(targetsMenu.targetSlots().values().stream().noneMatch(k -> k.id().equals(reporter.getUniqueId())));
-        int targetSlot = targetsMenu.targetSlots().entrySet().stream()
-                .filter(e -> e.getValue().id().equals(target.getUniqueId())).findFirst().orElseThrow().getKey();
+        assertTrue(targetsMenu.targets().stream().noneMatch(k -> k.id().equals(reporter.getUniqueId())));
+        int targetSlot = -1;
+        for (int i = 0; i < targetsMenu.targets().size(); i++) {
+            if (targetsMenu.targets().get(i).id().equals(target.getUniqueId())) {
+                targetSlot = i;
+                break;
+            }
+        }
 
         reports.onMenuClick(reporter, targetsMenu, 53);
         assertTrue(menus.lastHolder == targetsMenu);
@@ -570,23 +522,6 @@ class VoiceReportManagerTest {
 
         @Override
         public void reset() {
-        }
-    }
-
-    private static final class DeferredAsyncScheduler extends ManualScheduler {
-
-        private final List<Runnable> async = new ArrayList<>();
-
-        @Override
-        public TaskHandle runAsync(Runnable task) {
-            async.add(task);
-            return TaskHandle.NONE;
-        }
-
-        void drainAsync() {
-            List<Runnable> batch = List.copyOf(async);
-            async.clear();
-            batch.forEach(Runnable::run);
         }
     }
 

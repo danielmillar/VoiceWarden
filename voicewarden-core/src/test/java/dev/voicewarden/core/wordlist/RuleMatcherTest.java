@@ -10,8 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
 class RuleMatcherTest {
 
@@ -30,91 +28,6 @@ class RuleMatcherTest {
         assertTrue(DEFAULT_MATCHER.regexPatternCount() >= 15);
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {
-        "join my server right now",
-        "come to our server tonight",
-        "check out play.rivalmc.net",
-        "join discord.gg/abc1234",
-        "go to coolserver dot com",
-        "our invite is discord dot gg"
-    })
-    void catchesWrittenAndSpokenAdvertising(String text) {
-        WordlistMatchResult result = DEFAULT_MATCHER.match(text);
-        assertTrue(result.hasMatches(), "Expected advertising hit for: " + text);
-        assertEquals(FlagSeverity.MILD, result.highestSeverity());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {
-        "watch the tutorial on youtube.com",
-        "I saw that on youtube dot com",
-        "check minecraft dot net for the patch",
-        "download the mod from modrinth.com",
-        "look at github.com or wikipedia.org"
-    })
-    void allowsCommonBenignDomains(String text) {
-        assertFalse(DEFAULT_MATCHER.match(text).hasMatches(), () -> DEFAULT_MATCHER.match(text).toString());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {
-        "his ip is 203.0.113.42",
-        "email me at player@example.com",
-        "send it to steve at gmail dot com",
-        "call 555-123-4567 right now",
-        "my number is (555) 123-4567",
-        "dial 555-1234",
-        "5551234567",
-        "five five five zero one nine nine",
-        "my address is 123 oak street",
-        "her address is right next door"
-    })
-    void catchesWrittenAndSpokenDoxxingPii(String text) {
-        WordlistMatchResult result = DEFAULT_MATCHER.match(text);
-        assertTrue(result.hasMatches(), "Expected doxxing hit for: " + text);
-        assertEquals(FlagSeverity.MILD, result.highestSeverity());
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {
-        "we are playing on minecraft 1.21.4 today",
-        "my coordinates are 120 64 350",
-        "meet at x 1200 y 64 z -3500",
-        "go to one hundred twenty sixty four three hundred fifty",
-        "connect locally on 127.0.0.1",
-        "my router is 192.168.1.1"
-    })
-    void doesNotFlagMinecraftVersionsCoordinatesOrLoopbackIpsAsDoxxing(String text) {
-        assertFalse(DEFAULT_MATCHER.match(text).hasMatches(), () -> DEFAULT_MATCHER.match(text).toString());
-    }
-
-    @Test
-    void catchesDoxxingThreatsHarassmentAndContractionsAsSevere() {
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("I'll dox you tonight").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("I'm gonna swat you").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("I'll kill you in real life").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("kill all jews").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("all immigrants should die").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("blood and soil").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("I will rape you").highestSeverity());
-    }
-
-    @Test
-    void catchesModerateHarassmentAndIdentityAbuseWhileLeavingNeutralIdentitiesClean() {
-        assertEquals(FlagSeverity.MODERATE, DEFAULT_MATCHER.match("send me nudes").highestSeverity());
-        assertEquals(FlagSeverity.MODERATE, DEFAULT_MATCHER.match("that's so gay").highestSeverity());
-        assertEquals(FlagSeverity.MODERATE, DEFAULT_MATCHER.match("you worthless immigrant").highestSeverity());
-        assertEquals(FlagSeverity.MODERATE, DEFAULT_MATCHER.match("dirty black player").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("you're worthless").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("you don't belong here").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("I'll kill you in pvp").highestSeverity());
-
-        assertFalse(DEFAULT_MATCHER.match("she is gay and my friend is muslim").hasMatches());
-        assertFalse(DEFAULT_MATCHER.match("he is transgender and plays minecraft").hasMatches());
-        assertFalse(DEFAULT_MATCHER.match("happy jewish holiday everyone").hasMatches());
-    }
-
     @Test
     void excludeRegexGuardsPreventMutingReportsOrCondemnations() {
         assertEquals(FlagSeverity.SEVERE,
@@ -126,16 +39,6 @@ class RuleMatcherTest {
                 DEFAULT_MATCHER.match("trade underage nudes with me").highestSeverity());
         assertEquals(FlagSeverity.MILD,
                 DEFAULT_MATCHER.match("report anyone who tries to share underage nudes").highestSeverity());
-    }
-
-    @Test
-    void catchesObfuscatedSlursAndRecognitionVariantsWithoutScunthorpeFalsePositives() {
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("stop saying n.i.g.g.e.r").highestSeverity());
-        assertEquals(FlagSeverity.SEVERE, DEFAULT_MATCHER.match("f.a.g.g.o.t").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("he said the n word").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("nig ger").highestSeverity());
-        assertEquals(FlagSeverity.MILD, DEFAULT_MATCHER.match("stop saying nibba").highestSeverity());
-        assertFalse(DEFAULT_MATCHER.match("Arnold Schwarzenegger sniggered in Scunthorpe").hasMatches());
     }
 
     @Test

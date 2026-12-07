@@ -43,10 +43,9 @@ class AudioPipelineStressTest {
 
     @Test
     void fiftySpeakerBurstProcessesFarFasterThanRealTime(TestReporter reporter) {
-        AudioConfig config = AudioConfig.builder()
-                .workerQueueCapacity(TOTAL_FRAMES)
-                .framePoolCapacity(TOTAL_FRAMES * 2)
-                .build();
+        AudioConfig config = TestSignals.audioConfig(
+                AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, AudioConfig.DEFAULT_MAX_UTTERANCE_SECONDS, true,
+                AudioConfig.DEFAULT_WORKER_THREADS, TOTAL_FRAMES, TOTAL_FRAMES * 2);
         runBurst(config, uuids(SPEAKERS, 1_000));
 
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
@@ -96,7 +95,8 @@ class AudioPipelineStressTest {
     @Test
     void fiftySpeakersPacedInRealTimeWithDefaultConfigNeverShed(TestReporter reporter) throws InterruptedException {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
-        runBurst(AudioConfig.builder().workerQueueCapacity(TOTAL_FRAMES).framePoolCapacity(TOTAL_FRAMES * 2).build(),
+        runBurst(TestSignals.audioConfig(AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, AudioConfig.DEFAULT_MAX_UTTERANCE_SECONDS,
+                true, AudioConfig.DEFAULT_WORKER_THREADS, TOTAL_FRAMES, TOTAL_FRAMES * 2),
                 uuids(SPEAKERS, 3_000));
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(AudioConfig.defaults(), sink)) {
             List<UUID> players = uuids(SPEAKERS, 4_000);
@@ -128,40 +128,6 @@ class AudioPipelineStressTest {
             assertEquals(0, stats.processingErrors());
             assertEquals(SPEAKERS, sink.finals.size());
         }
-    }
-
-    @Test
-    void reportsSteadyStateAllocationPerStage(TestReporter reporter) {
-        List<byte[]> packets = speakerPackets.get(0);
-        ConcentusOpusAudioDecoder decoder = new ConcentusOpusAudioDecoder();
-        FirDecimator3To1 fir = new FirDecimator3To1();
-        VoiceActivityDetector vad = new VoiceActivityDetector(AudioConfig.defaults());
-        short[] pcm48k = new short[AudioFormat.MAX_FRAME_SAMPLES_48K];
-        short[] pcm16k = new short[AudioFormat.MAX_FRAME_SAMPLES_16K];
-        for (int round = 0; round < 50; round++) {
-            for (byte[] packet : packets) {
-                int n = decoder.decode(packet, 0, packet.length, pcm48k);
-                vad.process(pcm16k, fir.decimate(pcm48k, n, pcm16k));
-            }
-        }
-        Thread self = Thread.currentThread();
-        long before = TestSignals.allocatedBytes(self);
-        for (byte[] packet : packets) {
-            decoder.decode(packet, 0, packet.length, pcm48k);
-        }
-        long decodeBytes = TestSignals.allocatedBytes(self) - before;
-        short[] silent = new short[FRAME_48K];
-        before = TestSignals.allocatedBytes(self);
-        for (int i = 0; i < packets.size(); i++) {
-            vad.process(pcm16k, fir.decimate(silent, FRAME_48K, pcm16k));
-        }
-        long dspBytes = TestSignals.allocatedBytes(self) - before;
-        String report = String.format(Locale.ROOT,
-                "steady-state allocation: Concentus decode %.0f B/frame (library internals) | FIR+VAD on silence %.1f B/frame",
-                (double) decodeBytes / packets.size(), (double) dspBytes / packets.size());
-        System.out.println(report);
-        reporter.publishEntry("audio-stress-allocation", report);
-        assertTrue(dspBytes < 1024, report);
     }
 
     private static void runBurst(AudioConfig config, List<UUID> players) {

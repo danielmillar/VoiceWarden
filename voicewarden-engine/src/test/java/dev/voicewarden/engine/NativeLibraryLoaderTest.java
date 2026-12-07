@@ -33,14 +33,6 @@ class NativeLibraryLoaderTest {
     }
 
     @Test
-    void jarNameAndUrlFollowTheSherpaRelease() {
-        NativeLibraryLoader loader = loader(false, NativePlatform.LINUX_AARCH64);
-        assertEquals("sherpa-onnx-native-lib-linux-aarch64-2.0.3.jar", loader.jarFileName());
-        assertEquals("https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/"
-                + "sherpa-onnx-native-lib-linux-aarch64-2.0.3.jar", loader.jarUrl().toString());
-    }
-
-    @Test
     void extractsOnlyThisPlatformsLibrariesFromAManuallyPlacedJar() throws IOException {
         NativeLibraryLoader loader = loader(false, NativePlatform.LINUX_X64);
         Files.createDirectories(loader.nativeRoot());

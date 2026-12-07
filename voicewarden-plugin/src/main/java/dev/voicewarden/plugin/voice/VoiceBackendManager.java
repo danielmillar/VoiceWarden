@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -78,12 +79,8 @@ public final class VoiceBackendManager implements VoicePacketGate {
     public static AdapterFactory bukkitAdapters(Server server, Logger logger) {
         return (backend, policy, sink) -> switch (backend) {
             case SVC -> SimpleVoiceChatAdapter.create(server, policy, sink);
-            case PLASMOVOICE -> PlasmoVoiceAdapter.create(server, policy, sink, logger);
+            case PLASMOVOICE -> PlasmoVoiceAdapter.create(policy, sink, logger);
         };
-    }
-
-    public VoicePacketPolicy policy() {
-        return policy;
     }
 
     public synchronized List<String> activeBackends() {
@@ -116,26 +113,24 @@ public final class VoiceBackendManager implements VoicePacketGate {
     }
 
     public synchronized void stop() {
-        for (VoiceBackendAdapter adapter : registered) {
-            try {
-                adapter.unregister();
-            } catch (RuntimeException | LinkageError e) {
-                logger.log(Level.WARNING, "Could not unhook from " + adapter.name(), e);
-            }
-        }
+        forEachQuietly(registered, "unhook from ", VoiceBackendAdapter::unregister);
         registered.clear();
     }
 
     public synchronized void shutdown() {
         stop();
-        for (VoiceBackendAdapter adapter : created.values()) {
+        forEachQuietly(created.values(), "close the ", VoiceBackendAdapter::close);
+        created.clear();
+    }
+
+    private void forEachQuietly(Collection<VoiceBackendAdapter> adapters, String action, Consumer<VoiceBackendAdapter> task) {
+        for (VoiceBackendAdapter adapter : adapters) {
             try {
-                adapter.close();
+                task.accept(adapter);
             } catch (RuntimeException | LinkageError e) {
-                logger.log(Level.WARNING, "Could not close the " + adapter.name() + " hook", e);
+                logger.log(Level.WARNING, "Could not " + action + adapter.name(), e);
             }
         }
-        created.clear();
     }
 
     public void updateSettings(VoicePacketPolicy.Settings settings) {

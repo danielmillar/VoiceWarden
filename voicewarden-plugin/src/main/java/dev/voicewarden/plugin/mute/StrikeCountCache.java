@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiFunction;
 
@@ -82,31 +81,11 @@ public final class StrikeCountCache {
         });
     }
 
+    private record PendingRefresh(Slot slot, long version) {
+    }
+
     public void invalidate(UUID playerId) {
-        AtomicBoolean shouldLaunch = new AtomicBoolean();
-        AtomicLong capturedVersion = new AtomicLong();
-        Slot[] holder = new Slot[1];
-        long epoch = windowEpoch.get();
-        slots.compute(playerId, (id, existing) -> {
-            Slot slot = existing != null ? existing : new Slot();
-            synchronized (slot) {
-                slot.hasValue = false;
-                slot.version++;
-                if (slot.refreshing) {
-                    slot.dirty = true;
-                } else {
-                    slot.refreshing = true;
-                    slot.dirty = false;
-                    capturedVersion.set(slot.version);
-                    holder[0] = slot;
-                    shouldLaunch.set(true);
-                }
-            }
-            return slot;
-        });
-        if (shouldLaunch.get()) {
-            launchRefresh(playerId, holder[0], capturedVersion.get(), epoch);
-        }
+        triggerRefresh(playerId, true);
     }
 
     public void forget(UUID playerId) {
@@ -121,26 +100,33 @@ public final class StrikeCountCache {
     }
 
     public void refresh(UUID playerId) {
-        AtomicBoolean shouldLaunch = new AtomicBoolean();
-        AtomicLong capturedVersion = new AtomicLong();
-        Slot[] holder = new Slot[1];
+        triggerRefresh(playerId, false);
+    }
+
+    private void triggerRefresh(UUID playerId, boolean invalidate) {
+        PendingRefresh[] launch = new PendingRefresh[1];
         long epoch = windowEpoch.get();
         slots.compute(playerId, (id, existing) -> {
             Slot slot = existing != null ? existing : new Slot();
             synchronized (slot) {
-                if (slot.refreshing) {
-                    return slot;
+                if (invalidate) {
+                    slot.hasValue = false;
+                    slot.version++;
                 }
-                slot.refreshing = true;
-                slot.dirty = false;
-                capturedVersion.set(slot.version);
-                holder[0] = slot;
-                shouldLaunch.set(true);
+                if (slot.refreshing) {
+                    if (invalidate) {
+                        slot.dirty = true;
+                    }
+                } else {
+                    slot.refreshing = true;
+                    slot.dirty = false;
+                    launch[0] = new PendingRefresh(slot, slot.version);
+                }
             }
             return slot;
         });
-        if (shouldLaunch.get()) {
-            launchRefresh(playerId, holder[0], capturedVersion.get(), epoch);
+        if (launch[0] != null) {
+            launchRefresh(playerId, launch[0].slot(), launch[0].version(), epoch);
         }
     }
 
@@ -163,8 +149,7 @@ public final class StrikeCountCache {
     }
 
     private void finishRefresh(UUID playerId, Slot capturedSlot, long capturedVersion, long capturedEpoch, Integer loaded) {
-        AtomicBoolean rerun = new AtomicBoolean();
-        AtomicLong nextVersion = new AtomicLong();
+        long[] nextVersion = {-1L};
         long nextEpoch = windowEpoch.get();
         slots.computeIfPresent(playerId, (id, current) -> {
             if (current != capturedSlot) {
@@ -178,16 +163,15 @@ public final class StrikeCountCache {
                 }
                 if (current.dirty) {
                     current.dirty = false;
-                    nextVersion.set(current.version);
-                    rerun.set(true);
+                    nextVersion[0] = current.version;
                 } else {
                     current.refreshing = false;
                 }
             }
             return current;
         });
-        if (rerun.get()) {
-            launchRefresh(playerId, capturedSlot, nextVersion.get(), nextEpoch);
+        if (nextVersion[0] >= 0) {
+            launchRefresh(playerId, capturedSlot, nextVersion[0], nextEpoch);
         }
     }
 

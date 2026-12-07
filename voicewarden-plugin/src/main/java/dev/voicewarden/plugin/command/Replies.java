@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
 import net.kyori.adventure.text.Component;
@@ -27,16 +28,8 @@ final class Replies {
         this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
     }
 
-    MessageRenderer messages() {
-        return messages;
-    }
-
     void send(CommandSender sender, MessageKey key, Map<String, String> values) {
-        if (sender instanceof Player player) {
-            scheduler.runForEntity(player, () -> player.sendMessage(messages.render(key, player, values)));
-        } else {
-            sender.sendMessage(messages.render(key, null, values));
-        }
+        runFor(sender, viewer -> sender.sendMessage(messages.render(key, viewer, values)));
     }
 
     void send(CommandSender sender, MessageKey key) {
@@ -44,15 +37,11 @@ final class Replies {
     }
 
     void template(CommandSender sender, String template, Map<String, String> values) {
-        if (sender instanceof Player player) {
-            scheduler.runForEntity(player, () -> player.sendMessage(messages.renderTemplate(template, player, values)));
-        } else {
-            sender.sendMessage(messages.renderTemplate(template, null, values));
-        }
+        runFor(sender, viewer -> sender.sendMessage(messages.renderTemplate(template, viewer, values)));
     }
 
     Component line(CommandSender sender, String template, Map<String, String> values) {
-        return messages.renderTemplate(template, viewer(sender), values);
+        return messages.renderTemplate(template, sender instanceof Player p ? p : null, values);
     }
 
     Component lineFor(@Nullable Player viewer, String template, Map<String, String> values) {
@@ -64,18 +53,18 @@ final class Replies {
     }
 
     void deliver(CommandSender sender, List<Component> lines) {
-        if (sender instanceof Player player) {
-            scheduler.runForEntity(player, () -> lines.forEach(player::sendMessage));
-        } else {
-            lines.forEach(sender::sendMessage);
-        }
+        runFor(sender, viewer -> lines.forEach(sender::sendMessage));
     }
 
     void deliverDeferred(CommandSender sender, Function<@Nullable Player, List<Component>> render) {
+        runFor(sender, viewer -> render.apply(viewer).forEach(sender::sendMessage));
+    }
+
+    private void runFor(CommandSender sender, Consumer<@Nullable Player> task) {
         if (sender instanceof Player player) {
-            scheduler.runForEntity(player, () -> render.apply(player).forEach(player::sendMessage));
+            scheduler.runForEntity(player, () -> task.accept(player));
         } else {
-            render.apply(null).forEach(sender::sendMessage);
+            task.accept(null);
         }
     }
 
@@ -110,9 +99,5 @@ final class Replies {
     static List<String> matching(String prefix, Stream<String> options) {
         String lower = prefix.toLowerCase(Locale.ROOT);
         return options.filter(option -> option.toLowerCase(Locale.ROOT).startsWith(lower)).sorted(String.CASE_INSENSITIVE_ORDER).toList();
-    }
-
-    private static @Nullable Player viewer(CommandSender sender) {
-        return sender instanceof Player player ? player : null;
     }
 }

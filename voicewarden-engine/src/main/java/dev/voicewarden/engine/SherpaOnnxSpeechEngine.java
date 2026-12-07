@@ -84,16 +84,6 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             Path verifierDir,
             int threads,
             DoubleCheckEvaluator evaluator,
-            SpeechGate gate) {
-        return create(profile, primaryDir, verifierDir, threads, evaluator, gate, AudioTagger.NONE);
-    }
-
-    public static SherpaOnnxSpeechEngine create(
-            EngineProfile profile,
-            Path primaryDir,
-            Path verifierDir,
-            int threads,
-            DoubleCheckEvaluator evaluator,
             SpeechGate gate,
             AudioTagger tagger) {
         Objects.requireNonNull(profile, "profile");
@@ -211,10 +201,6 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
         return FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(FEATURE_DIM).build();
     }
 
-    public EngineProfile profile() {
-        return profile;
-    }
-
     @Override
     public boolean supportsStreaming() {
         return online != null;
@@ -232,16 +218,9 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
 
     @Override
     public AudioTagger.Output tagAudio(UUID playerId, long utteranceId, short[] pcm16k) {
-        lifecycle.readLock().lock();
-        try {
-            ensureOpen();
-            if (!tagger.isActive() || pcm16k == null || pcm16k.length == 0) {
-                return AudioTagger.Output.EMPTY;
-            }
-            return tagger.tag(SpeechRecognizerEngine.toFloat(pcm16k));
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+        return readLocked(() -> !tagger.isActive() || pcm16k == null || pcm16k.length == 0
+                ? AudioTagger.Output.EMPTY
+                : tagger.tag(SpeechRecognizerEngine.toFloat(pcm16k)));
     }
 
     @Override
@@ -251,9 +230,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
 
     @Override
     public RecognitionOutput feedLiveChunk(UUID playerId, long utteranceId, short[] pcm16k, boolean endOfUtterance) {
-        lifecycle.readLock().lock();
-        try {
-            ensureOpen();
+        return readLocked(() -> {
             if (online == null) {
                 return RecognitionOutput.unchecked("", profile.defaultLanguage());
             }
@@ -275,7 +252,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
                     if (session.released) {
                         continue;
                     }
-                    session.touch();
+                    session.lastUsedNanos = System.nanoTime();
                     if (pcm16k.length > 0) {
                         session.stream.acceptWaveform(SpeechRecognizerEngine.toFloat(pcm16k), SAMPLE_RATE);
                     }
@@ -292,36 +269,25 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
                     return RecognitionOutput.unchecked(text, profile.defaultLanguage());
                 }
             }
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+        });
     }
 
     @Override
     public RecognitionOutput transcribeFinal(UUID playerId, long utteranceId, short[] pcm16k, boolean requestDoubleCheck) {
-        lifecycle.readLock().lock();
-        try {
-            ensureOpen();
-            float[] samples = SpeechRecognizerEngine.toFloat(pcm16k);
-            return gated(gate, samples, speech -> {
-                Decoded primary = online != null ? decodeOnline(speech) : decodeOffline(offline, speech);
-                if (!requestDoubleCheck || verifier == null || primary.text().isBlank()) {
-                    return RecognitionOutput.unchecked(primary.text(), primary.language());
-                }
-                Decoded check = decodeOffline(verifier, speech);
-                ConfirmationState state = evaluator.evaluate(primary.text(), check.text());
-                return new RecognitionOutput(primary.text(), primary.language(), state, check.text());
-            }, () -> RecognitionOutput.unchecked("", profile.defaultLanguage()));
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+        return readLocked(() -> gated(gate, SpeechRecognizerEngine.toFloat(pcm16k), speech -> {
+            Decoded primary = online != null ? decodeOnline(speech) : decodeOffline(offline, speech);
+            if (!requestDoubleCheck || verifier == null || primary.text().isBlank()) {
+                return RecognitionOutput.unchecked(primary.text(), primary.language());
+            }
+            Decoded check = decodeOffline(verifier, speech);
+            return new RecognitionOutput(primary.text(), primary.language(),
+                    evaluator.evaluate(primary.text(), check.text()), check.text());
+        }, () -> RecognitionOutput.unchecked("", profile.defaultLanguage())));
     }
 
     @Override
     public VerificationOutput verifyUtterance(UUID playerId, long utteranceId, String primaryTranscript, short[] pcm16k) {
-        lifecycle.readLock().lock();
-        try {
-            ensureOpen();
+        return readLocked(() -> {
             if (verifier == null) {
                 return VerificationOutput.unchecked(profile.defaultLanguage());
             }
@@ -330,52 +296,35 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
                 return new VerificationOutput(evaluator.evaluate(primaryTranscript, check.text()), check.text(),
                         check.language());
             }, () -> new VerificationOutput(evaluator.evaluate(primaryTranscript, ""), "", profile.defaultLanguage()));
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+        });
     }
 
     @Override
     public void dropUtterance(UUID playerId, long utteranceId) {
-        lifecycle.readLock().lock();
-        try {
-            if (closed) {
-                return;
-            }
+        readLockedIfOpen(() -> {
             LiveSession session = sessions.get(playerId);
             if (session != null && session.utteranceId == utteranceId && sessions.remove(playerId, session)) {
                 session.release();
             }
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+            return null;
+        }, null);
     }
 
     @Override
     public void clearAllStreams() {
-        lifecycle.readLock().lock();
-        try {
-            if (closed) {
-                return;
-            }
-            for (Map.Entry<UUID, LiveSession> entry : sessions.entrySet()) {
-                LiveSession session = entry.getValue();
-                if (sessions.remove(entry.getKey(), session)) {
+        readLockedIfOpen(() -> {
+            sessions.forEach((id, session) -> {
+                if (sessions.remove(id, session)) {
                     session.release();
                 }
-            }
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+            });
+            return null;
+        }, null);
     }
 
     @Override
     public int evictIdleStreams(Duration maxIdle) {
-        lifecycle.readLock().lock();
-        try {
-            if (closed) {
-                return 0;
-            }
+        return readLockedIfOpen(() -> {
             long cutoff = System.nanoTime() - maxIdle.toNanos();
             int evicted = 0;
             for (Map.Entry<UUID, LiveSession> entry : sessions.entrySet()) {
@@ -386,9 +335,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
                 }
             }
             return evicted;
-        } finally {
-            lifecycle.readLock().unlock();
-        }
+        }, 0);
     }
 
     @Override
@@ -421,9 +368,24 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
         return speech ? decode.apply(samples) : noSpeech.get();
     }
 
-    private void ensureOpen() {
-        if (closed) {
-            throw new IllegalStateException("Speech engine is closed");
+    private <T> T readLocked(Supplier<T> work) {
+        lifecycle.readLock().lock();
+        try {
+            if (closed) {
+                throw new IllegalStateException("Speech engine is closed");
+            }
+            return work.get();
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    private <T> T readLockedIfOpen(Supplier<T> work, T whenClosed) {
+        lifecycle.readLock().lock();
+        try {
+            return closed ? whenClosed : work.get();
+        } finally {
+            lifecycle.readLock().unlock();
         }
     }
 
@@ -513,10 +475,6 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             this.utteranceId = utteranceId;
             this.stream = stream;
             this.lastUsedNanos = System.nanoTime();
-        }
-
-        void touch() {
-            lastUsedNanos = System.nanoTime();
         }
 
         synchronized void release() {

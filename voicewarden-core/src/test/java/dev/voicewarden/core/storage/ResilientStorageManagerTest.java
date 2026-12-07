@@ -286,14 +286,17 @@ class ResilientStorageManagerTest {
         assertTrue(storage.reconnectNow().get(5, TimeUnit.SECONDS));
 
         assertTrue(storage.supplyAsync(ignored -> Thread.currentThread().isVirtual()).get(2, TimeUnit.SECONDS));
-        StrikeRecord saved = storage.recordStrikeAsync(strike(steve, NOW, "lobby")).get(2, TimeUnit.SECONDS);
+        StrikeRecord saved = storage.supplyAsync(s -> s.recordStrike(strike(steve, NOW, "lobby"))).get(2, TimeUnit.SECONDS);
         assertTrue(saved.id() > 0);
-        assertEquals(1, storage.countActiveStrikesAsync(steve, NOW.minusSeconds(1), true).get(2, TimeUnit.SECONDS));
-        storage.saveMuteAsync(mute(steve, NOW, Duration.ofMinutes(5), "lobby")).get(2, TimeUnit.SECONDS);
-        assertTrue(storage.findActiveMuteAsync(steve).get(2, TimeUnit.SECONDS).isPresent());
-        assertEquals(new PardonResult(1, 1), storage.pardonPlayerAsync(steve).get(2, TimeUnit.SECONDS));
-        VoiceReportRecord report = storage.saveReportAsync(report(alex, steve, NOW)).get(2, TimeUnit.SECONDS);
-        assertEquals(report, storage.findReportsAsync(true, 5).get(2, TimeUnit.SECONDS).getFirst());
+        assertEquals(1, storage.supplyAsync(s -> s.countActiveStrikes(steve, NOW.minusSeconds(1), true)).get(2, TimeUnit.SECONDS));
+        storage.supplyAsync(s -> {
+            s.saveMute(mute(steve, NOW, Duration.ofMinutes(5), "lobby"));
+            return null;
+        }).get(2, TimeUnit.SECONDS);
+        assertTrue(storage.supplyAsync(s -> s.findActiveMute(steve, NOW)).get(2, TimeUnit.SECONDS).isPresent());
+        assertEquals(new PardonResult(1, 1), storage.supplyAsync(s -> s.pardonPlayer(steve)).get(2, TimeUnit.SECONDS));
+        VoiceReportRecord report = storage.supplyAsync(s -> s.saveReport(report(alex, steve, NOW))).get(2, TimeUnit.SECONDS);
+        assertEquals(report, storage.supplyAsync(s -> s.findReports(true, 5)).get(2, TimeUnit.SECONDS).getFirst());
     }
 
     @Test

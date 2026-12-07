@@ -159,7 +159,7 @@ class RollingOpusBufferTest {
         double tone = TestSignals.goertzelPower(clip, from, clip.length, 1000, AudioFormat.SAMPLE_RATE_16K);
         assertTrue(tone > 0.9 * rms * rms, "1 kHz should dominate the decoded clip");
         byte[] wav = WavEncoder.encodePcm16Mono(clip, DiscordMessages.AUDIO_SAMPLE_RATE);
-        assertArrayEquals(clip, WavEncoder.decodePcm16Mono(wav));
+        assertArrayEquals(clip, TestSignals.decodePcm16Mono(wav));
     }
 
     @Test

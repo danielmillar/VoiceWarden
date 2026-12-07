@@ -1,5 +1,6 @@
 package dev.voicewarden.plugin.voice;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -16,16 +17,13 @@ import dev.voicewarden.core.moderation.TranscriptEntry;
 import dev.voicewarden.plugin.FakePlayers;
 import dev.voicewarden.plugin.ManualScheduler;
 import dev.voicewarden.plugin.MutableClock;
-import dev.voicewarden.plugin.scheduler.TaskHandle;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
 
@@ -186,13 +184,13 @@ class SpeakerContextTrackerTest {
         World world = mock(World.class);
         when(world.getUID()).thenReturn(overworld);
         when(alex.getLocation()).thenReturn(new Location(world, 4, 64, 4));
-        DeferredEntityScheduler scheduler = new DeferredEntityScheduler();
+        ManualScheduler scheduler = new ManualScheduler().deferEntity();
 
         tracker.refresh(players.onlinePlayers(), scheduler);
 
         verify(alex, never()).getLocation();
-        assertEquals(1, scheduler.entityTasks.size());
-        scheduler.entityTasks.forEach(Runnable::run);
+        assertEquals(1, scheduler.pending().size());
+        scheduler.runPending();
         tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
         assertEquals(Map.of(alex.getUniqueId(), "Alex"), tracker.peersOf(subject, START));
     }
@@ -202,34 +200,29 @@ class SpeakerContextTrackerTest {
         tracker.updateConfig(config(0));
         FakePlayers players = new FakePlayers();
         players.join("Alex");
-        DeferredEntityScheduler scheduler = new DeferredEntityScheduler();
+        ManualScheduler scheduler = new ManualScheduler().deferEntity();
 
         tracker.refresh(players.onlinePlayers(), scheduler);
 
-        assertTrue(scheduler.entityTasks.isEmpty());
+        assertTrue(scheduler.pending().isEmpty());
     }
 
     @Test
-    void theAudioSinkForwardsGroupsAndForgetsPlayersWhoLeave() {
+    void theAudioSinkForwardsAudioGroupsAndForgetsPlayersWhoLeave() {
         UUID party = UUID.randomUUID();
-        VoiceAudioSink sink = VoiceAudioSink.of(mock(ShardedAudioPipeline.class), new RollingOpusBuffer(Duration.ZERO), tracker, clock);
+        Duration window = Duration.ofSeconds(45);
+        RollingOpusBuffer recentAudio = new RollingOpusBuffer(window);
+        VoiceAudioSink sink = VoiceAudioSink.of(mock(ShardedAudioPipeline.class), recentAudio, tracker, clock);
         tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
         tracker.updatePosition(peer, "Peer", nether, 0, 64, 0);
         sink.voiceGroup(subject, party);
         sink.voiceGroup(peer, party);
+        sink.submitOpus(peer, new byte[] {0, 1, 2, 3, 4}, 1, 3);
         assertEquals(Map.of(peer, "Peer"), tracker.peersOf(subject, START));
+        assertArrayEquals(new byte[] {1, 2, 3}, recentAudio.snapshot(peer, window, clock.millis()).getFirst().data());
 
         sink.playerLeft(peer);
         assertEquals(Map.of(), tracker.peersOf(subject, START));
-    }
-
-    private static final class DeferredEntityScheduler extends ManualScheduler {
-        final List<Runnable> entityTasks = new ArrayList<>();
-
-        @Override
-        public TaskHandle runForEntity(Entity entity, Runnable task) {
-            entityTasks.add(task);
-            return TaskHandle.NONE;
-        }
+        assertTrue(recentAudio.snapshot(peer, window, clock.millis()).isEmpty());
     }
 }

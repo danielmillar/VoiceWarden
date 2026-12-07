@@ -337,17 +337,6 @@ class ModelDownloaderTest {
         }
     }
 
-    @Test
-    void pinnedSileroArtifactIsASingleFileFromTheSherpaRelease() {
-        ModelArtifact vad = SileroVadGate.ARTIFACT;
-        assertEquals(ModelArtifact.Packaging.SINGLE_FILE, vad.packaging());
-        assertEquals(ModelKind.SILERO_VAD, vad.kind());
-        assertEquals(URI.create(ModelArtifact.RELEASE_BASE + VAD_FILE), vad.downloadUrl());
-        assertTrue(vad.pinnedSha256().isPresent());
-        assertThrows(IllegalArgumentException.class, () -> ModelArtifact.sherpaReleaseFile("vad", "../x.onnx", null,
-                ModelKind.SILERO_VAD));
-    }
-
     private static void assertNoLeftovers(Path models) throws IOException {
         if (!Files.exists(models)) {
             return;

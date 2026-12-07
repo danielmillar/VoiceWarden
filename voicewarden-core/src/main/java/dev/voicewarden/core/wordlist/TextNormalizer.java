@@ -61,17 +61,6 @@ final class TextNormalizer {
         return new Normalized(chars, starts, ends, size);
     }
 
-    static final class Normalized {
-        final char[] chars;
-        final int[] starts;
-        final int[] ends;
-        final int length;
-
-        Normalized(char[] chars, int[] starts, int[] ends, int length) {
-            this.chars = chars;
-            this.starts = starts;
-            this.ends = ends;
-            this.length = length;
-        }
+    record Normalized(char[] chars, int[] starts, int[] ends, int length) {
     }
 }

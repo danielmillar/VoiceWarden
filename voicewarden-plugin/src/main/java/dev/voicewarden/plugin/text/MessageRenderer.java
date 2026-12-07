@@ -3,6 +3,7 @@ package dev.voicewarden.plugin.text;
 import dev.voicewarden.core.config.MessageKey;
 import dev.voicewarden.core.config.MessagesConfig;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -26,21 +27,37 @@ public final class MessageRenderer {
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
     private static final Set<String> MARKUP_ARGUMENT_TAGS = Set.of("hover");
 
-    private record State(MessagesConfig messages, PlaceholderHook placeholderHook) {
+    private record State(
+            MessagesConfig messages,
+            PlaceholderHook placeholderHook,
+            TagResolver prefixes,
+            Map<String, TextColor> theme) {
+
+        static State of(MessagesConfig messages, PlaceholderHook placeholderHook) {
+            Objects.requireNonNull(messages, "messages");
+            Objects.requireNonNull(placeholderHook, "placeholderHook");
+            Map<String, TextColor> theme = new LinkedHashMap<>();
+            messages.theme().forEach((name, raw) -> {
+                TextColor color = parseColor(raw);
+                if (color != null) {
+                    theme.put(name, color);
+                }
+            });
+            TagResolver.Builder prefixes = TagResolver.builder();
+            messages.prefixes().forEach((name, snippet) -> prefixes.resolver(
+                    Placeholder.parsed(name, inlineThemeColors(snippet, theme))));
+            return new State(messages, placeholderHook, prefixes.build(), Map.copyOf(theme));
+        }
     }
 
     private volatile State state;
 
     public MessageRenderer(MessagesConfig messages, PlaceholderHook placeholderHook) {
-        this.state = new State(Objects.requireNonNull(messages, "messages"), Objects.requireNonNull(placeholderHook, "placeholderHook"));
+        this.state = State.of(messages, placeholderHook);
     }
 
     public void update(MessagesConfig messages, PlaceholderHook placeholderHook) {
-        this.state = new State(Objects.requireNonNull(messages, "messages"), Objects.requireNonNull(placeholderHook, "placeholderHook"));
-    }
-
-    public MessagesConfig messages() {
-        return state.messages();
+        this.state = State.of(messages, placeholderHook);
     }
 
     public Component render(MessageKey key) {
@@ -63,34 +80,24 @@ public final class MessageRenderer {
         State current = state;
         String text = viewer == null ? template : current.placeholderHook().apply(viewer, template);
         String prepared = prepare(text, values);
-        MessagesConfig config = current.messages();
-        TagResolver.Builder resolver = TagResolver.builder();
-        config.prefixes().forEach((name, snippet) -> resolver.resolver(
-                Placeholder.parsed(name, inlineThemeColors(snippet, config.theme()))));
+        TagResolver.Builder resolver = TagResolver.builder().resolver(current.prefixes());
         values.forEach((name, value) -> {
-            if (!config.prefixes().containsKey(name)) {
+            if (!current.messages().prefixes().containsKey(name)) {
                 resolver.resolver(Placeholder.unparsed(name, value));
             }
         });
-        config.theme().forEach((name, rawColor) -> {
+        current.theme().forEach((name, color) -> {
             if (!values.containsKey(name)) {
-                TextColor color = parseColor(rawColor);
-                if (color != null) {
-                    resolver.resolver(TagResolver.resolver(name, Tag.styling(color)));
-                }
+                resolver.resolver(TagResolver.resolver(name, Tag.styling(color)));
             }
         });
         return MINI_MESSAGE.deserialize(prepared, resolver.build());
     }
 
-    private static String inlineThemeColors(String snippet, Map<String, String> theme) {
+    private static String inlineThemeColors(String snippet, Map<String, TextColor> theme) {
         String out = snippet;
-        for (Map.Entry<String, String> entry : theme.entrySet()) {
-            TextColor color = parseColor(entry.getValue());
-            if (color == null) {
-                continue;
-            }
-            String hex = color.asHexString();
+        for (Map.Entry<String, TextColor> entry : theme.entrySet()) {
+            String hex = entry.getValue().asHexString();
             out = out.replace("<" + entry.getKey() + ">", "<" + hex + ">")
                     .replace("</" + entry.getKey() + ">", "</" + hex + ">");
         }
@@ -233,13 +240,7 @@ public final class MessageRenderer {
         char quote = quoted ? argument.charAt(0) : '\'';
         String body = quoted ? argument.substring(1, argument.length() - 1) : argument;
         String substituted = substituteTokens(body, values, quote, markup);
-        if (quoted) {
-            return quote + substituted + quote;
-        }
-        if (substituted.equals(body)) {
-            return argument;
-        }
-        return quote + substituted + quote;
+        return quoted || !substituted.equals(body) ? quote + substituted + quote : argument;
     }
 
     private static String substituteTokens(String body, Map<String, String> values, char quote, boolean markup) {

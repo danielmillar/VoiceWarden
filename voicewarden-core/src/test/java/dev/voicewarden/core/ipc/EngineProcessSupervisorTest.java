@@ -61,7 +61,7 @@ class EngineProcessSupervisorTest {
     @Test
     void restartsCrashedChildAndResumesServing() throws Exception {
         assumeFalse(IpcEndpoint.isWindows());
-        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock"))).build());
+        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock"))));
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
         long firstPid = supervisor.pid().orElseThrow();
         assertEquals(firstPid, events.ready.poll(5, TimeUnit.SECONDS));
@@ -85,7 +85,7 @@ class EngineProcessSupervisorTest {
 
     @Test
     void restartsHungChildAfterMissedHeartbeats() throws Exception {
-        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()).build());
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()));
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
         long firstPid = supervisor.pid().orElseThrow();
         events.ready.poll(5, TimeUnit.SECONDS);
@@ -104,7 +104,7 @@ class EngineProcessSupervisorTest {
 
     @Test
     void restartsFrozenChildEvenWhileAudioWriterIsBlocked() throws Exception {
-        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()).build());
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()));
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
         long firstPid = supervisor.pid().orElseThrow();
         events.ready.poll(5, TimeUnit.SECONDS);
@@ -125,7 +125,7 @@ class EngineProcessSupervisorTest {
 
     @Test
     void closeReturnsPromptlyWhileAudioWriterIsBlocked() throws Exception {
-        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()).heartbeatInterval(Duration.ofSeconds(30)).build());
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral(), List.of(), Duration.ofSeconds(30), 5));
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
         long pid = supervisor.pid().orElseThrow();
         EngineClient frozen = supervisor.client().orElseThrow();
@@ -144,10 +144,8 @@ class EngineProcessSupervisorTest {
     @Test
     void givesUpAfterTooManyRestartsInWindow() throws Exception {
         assumeFalse(IpcEndpoint.isWindows());
-        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock")))
-                .extraEngineArgs(List.of(FakeEngineMain.EXIT_ON_START))
-                .maxRestartsInWindow(2)
-                .build());
+        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock")),
+                List.of(FakeEngineMain.EXIT_ON_START), Duration.ofMillis(200), 2));
         assertTrue(events.gaveUp.await(60, TimeUnit.SECONDS), "supervisor never gave up: " + logLines);
         assertFalse(supervisor.awaitReady(Duration.ofMillis(10)));
         assertEquals(EngineProcessSupervisor.State.FAILED, supervisor.state());
@@ -159,7 +157,7 @@ class EngineProcessSupervisorTest {
     @Test
     void closeShutsDownOnlyItsOwnChild() throws Exception {
         assumeFalse(IpcEndpoint.isWindows());
-        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock"))).build());
+        supervisor = start(config(new IpcEndpoint.Unix(dir.resolve("engine.sock"))));
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
         long pid = supervisor.pid().orElseThrow();
         assertEquals(pid, ProcessHandle.current().children()
@@ -176,7 +174,7 @@ class EngineProcessSupervisorTest {
 
     @Test
     void runsChildAtLoweredPriorityWhenNiceExists() throws Exception {
-        EngineProcessConfig config = config(IpcEndpoint.Tcp.ephemeral()).build();
+        EngineProcessConfig config = config(IpcEndpoint.Tcp.ephemeral());
         assumeFalse(config.resolveNice().isEmpty());
         supervisor = start(config);
         assertTrue(supervisor.awaitReady(READY), "engine never became ready: " + logLines);
@@ -227,21 +225,21 @@ class EngineProcessSupervisorTest {
         return created;
     }
 
-    private EngineProcessConfig.Builder config(IpcEndpoint endpoint) throws URISyntaxException {
-        return EngineProcessConfig.builder(new EngineLaunchTarget.MainClass(testClasspath(), FakeEngineMain.class.getName()),
-                        endpoint)
-                .jvmArgs(List.of("-Xmx64m", "-XX:TieredStopAtLevel=1", "-Xshare:auto"))
-                .profile("ENGLISH")
-                .modelsDir(dir.resolve("models"))
-                .threads(1)
-                .startupTimeout(Duration.ofSeconds(30))
-                .handshakeTimeout(Duration.ofSeconds(5))
-                .heartbeatInterval(Duration.ofMillis(200))
-                .maxMissedHeartbeats(3)
-                .initialBackoff(Duration.ofMillis(50))
-                .maxBackoff(Duration.ofSeconds(1))
-                .restartWindow(Duration.ofMinutes(1))
-                .shutdownGrace(Duration.ofSeconds(5));
+    private EngineProcessConfig config(IpcEndpoint endpoint) throws URISyntaxException {
+        return config(endpoint, List.of(), Duration.ofMillis(200), 5);
+    }
+
+    private EngineProcessConfig config(
+            IpcEndpoint endpoint, List<String> extraArgs, Duration heartbeat, int maxRestarts) throws URISyntaxException {
+        return new EngineProcessConfig(
+                EngineProcessConfig.currentJavaExecutable(),
+                new EngineLaunchTarget.MainClass(testClasspath(), FakeEngineMain.class.getName()),
+                List.of("-Xmx64m", "-XX:TieredStopAtLevel=1", "-Xshare:auto"),
+                endpoint, "ENGLISH", dir.resolve("models"), 1, extraArgs, null, true, 10, null,
+                new EngineProcessConfig.Supervision(
+                        Duration.ofSeconds(30), Duration.ofSeconds(5), heartbeat, 3,
+                        Duration.ofMillis(50), Duration.ofSeconds(1), maxRestarts, Duration.ofMinutes(1),
+                        Duration.ofSeconds(5)));
     }
 
     private static String testClasspath() throws URISyntaxException {

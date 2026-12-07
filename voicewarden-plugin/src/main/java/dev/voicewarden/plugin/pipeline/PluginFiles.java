@@ -61,23 +61,24 @@ public final class PluginFiles {
         ConfigLoadResult<MessagesConfig> messages = ConfigLoader.loadMessages(ConfigFiles.messagesPath(dataFolder));
         warnings.addAll(config.warnings());
         warnings.addAll(messages.warnings());
-        Path wordlistFile = dataFolder.resolve(WORDLIST_FILE);
-        if (!Files.exists(wordlistFile)) {
-            Files.writeString(wordlistFile, WordlistParser.defaultWordlistResource(), StandardCharsets.UTF_8);
-            notices.add("Created " + WORDLIST_FILE + ".");
-        }
-        Path rulesFile = dataFolder.resolve(RULES_FILE);
-        if (!Files.exists(rulesFile)) {
-            Files.writeString(rulesFile, RulesParser.defaultRulesResource(), StandardCharsets.UTF_8);
-            notices.add("Created " + RULES_FILE + ".");
-        }
-        WordlistConfig wordlistConfig = ConfigBridges.wordlist(config.value());
+        Path wordlistFile = ensureDefault(dataFolder, WORDLIST_FILE, WordlistParser.defaultWordlistResource(), notices);
+        Path rulesFile = ensureDefault(dataFolder, RULES_FILE, RulesParser.defaultRulesResource(), notices);
+        WordlistConfig wordlistConfig = config.value().wordlist();
         ParsedWordlist parsed = WordlistParser.parse(Files.readString(wordlistFile, StandardCharsets.UTF_8), wordlistConfig);
         parsed.warnings().forEach(warning -> warnings.add(WORDLIST_FILE + ": " + warning));
         ParsedRules parsedRules = RulesParser.parse(Files.readString(rulesFile, StandardCharsets.UTF_8));
         parsedRules.warnings().forEach(warning -> warnings.add(RULES_FILE + ": " + warning));
         RuleMatcher matcher = RuleMatcher.compile(parsed, wordlistConfig, parsedRules);
         return new Loaded(config.value(), messages.value(), matcher, warnings, notices);
+    }
+
+    private static Path ensureDefault(Path dataFolder, String rel, String content, List<String> notices) throws IOException {
+        Path file = dataFolder.resolve(rel);
+        if (!Files.exists(file)) {
+            Files.writeString(file, content, StandardCharsets.UTF_8);
+            notices.add("Created " + rel + ".");
+        }
+        return file;
     }
 
     private static void describe(YamlUpdateResult result, String file, List<String> warnings, List<String> notices) {

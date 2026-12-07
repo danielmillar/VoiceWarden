@@ -17,4 +17,19 @@ public final class AudioFormat {
     public static long durationMs16k(int samples) {
         return samples * 1000L / SAMPLE_RATE_16K;
     }
+
+    static double peakRms16k(short[] pcm) {
+        int block = AcousticAbuseDetector.BLOCK_SAMPLES;
+        double peak = 0;
+        for (int pos = 0; pos < pcm.length; pos += block) {
+            int end = Math.min(pcm.length, pos + block);
+            long sumSq = 0;
+            for (int i = pos; i < end; i++) {
+                int s = pcm[i];
+                sumSq += (long) s * s;
+            }
+            peak = Math.max(peak, Math.sqrt((double) sumSq / (end - pos)));
+        }
+        return peak;
+    }
 }

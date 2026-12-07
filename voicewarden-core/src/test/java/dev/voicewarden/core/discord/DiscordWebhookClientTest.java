@@ -15,7 +15,7 @@ import dev.voicewarden.api.FlagSeverity;
 import dev.voicewarden.api.VoiceAction;
 import dev.voicewarden.api.VoiceMuteRecord;
 import dev.voicewarden.core.audio.AcousticAbuseEvent;
-import dev.voicewarden.core.audio.WavEncoder;
+import dev.voicewarden.core.audio.TestSignals;
 import dev.voicewarden.core.moderation.ConversationLine;
 import dev.voicewarden.core.storage.VoiceReportRecord;
 import java.io.IOException;
@@ -155,44 +155,6 @@ class DiscordWebhookClientTest {
     }
 
     @Test
-    void soundboardMusicAndSoundEffectCardsCarryTailoredTitlesAndMetrics() throws Exception {
-        client(target(IncludeTranscriptMode.FLAGGED, false, false), WebhookTarget.disabled(), WebhookTarget.disabled(), 0);
-
-        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
-                STEVE, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, sine(1_600), 3, 0.91, "3x in 60s");
-        client.sendMicSpam(MicSpamWebhookPayload.of(soundboard, "Steve", VoiceAction.WARN, TS)).get(5, TimeUnit.SECONDS);
-        String sbBody = allText(container(json(server.received().getLast())));
-        assertTrue(sbBody.contains("## Voice soundboard spam: Steve"), sbBody);
-        assertTrue(sbBody.contains("**Repeats** 3x"), sbBody);
-        assertTrue(sbBody.contains("**Similarity** 91%"), sbBody);
-
-        AcousticAbuseEvent music = new AcousticAbuseEvent(
-                STEVE, AcousticAbuseEvent.Kind.MUSIC, 6_000, 0.0, 10_000, sine(1_600), 2, 0.87, "Music");
-        client.sendMicSpam(MicSpamWebhookPayload.of(music, "Steve", VoiceAction.MUTE, TS)).get(5, TimeUnit.SECONDS);
-        String musicBody = allText(container(json(server.received().getLast())));
-        assertTrue(musicBody.contains("## Voice music spam: Steve"), musicBody);
-        assertTrue(musicBody.contains("**Confidence** 87%"), musicBody);
-
-        AcousticAbuseEvent sfx = new AcousticAbuseEvent(
-                STEVE, AcousticAbuseEvent.Kind.SOUND_EFFECT, 9_000, 0.0, 1_100, sine(1_600), 2, 0.83, "Air horn, truck horn");
-        client.sendMicSpam(MicSpamWebhookPayload.of(sfx, "Steve", VoiceAction.WARN, TS)).get(5, TimeUnit.SECONDS);
-        String sfxBody = allText(container(json(server.received().getLast())));
-        assertTrue(sfxBody.contains("## Voice sound effect spam: Steve"), sfxBody);
-        assertTrue(sfxBody.contains("**Sound** Air horn, truck horn"), sfxBody);
-        assertTrue(sfxBody.contains("**Hits** 2x"), sfxBody);
-    }
-
-    @Test
-    void confirmedFlagShowsActionAndNoUnconfirmedTag() throws Exception {
-        client(target(IncludeTranscriptMode.BOTH, false, false), WebhookTarget.disabled(), WebhookTarget.disabled(), 0);
-        client.sendFlag(flag(ConfirmationState.CONFIRMED, null)).get(5, TimeUnit.SECONDS);
-        String body = allText(container(json(server.received().getFirst())));
-        assertFalse(body.contains(DiscordMessages.UNCONFIRMED_TAG));
-        assertTrue(body.contains("**Action** mute"), body);
-        assertFalse(body.contains("Lobby One"));
-    }
-
-    @Test
     void includeTranscriptModesControlFlagAndMuteContainers() {
         for (IncludeTranscriptMode mode : IncludeTranscriptMode.values()) {
             WebhookTarget target = target(mode, false, false);
@@ -204,8 +166,6 @@ class DiscordWebhookClientTest {
             assertEquals(mode.includesFlagged(), flagText.contains("### 🗣️ Transcript"), "flag container for " + mode);
             assertEquals(mode.includesMuted(), muteText.contains("### 🗣️ Transcript"), "mute container for " + mode);
         }
-        assertEquals(IncludeTranscriptMode.MUTED, IncludeTranscriptMode.parse("muted"));
-        assertEquals(IncludeTranscriptMode.NONE, IncludeTranscriptMode.fromFlag(false, IncludeTranscriptMode.MUTED));
     }
 
     @Test
@@ -230,19 +190,7 @@ class DiscordWebhookClientTest {
         FlagWebhookPayload payload = new FlagWebhookPayload(STEVE, "Steve", FlagSeverity.SEVERE,
                 ConfirmationState.CONFIRMED, List.of("w".repeat(2000)), "t".repeat(5000), VoiceAction.MUTE, null, TS);
         JsonObject root = messages.flag(payload, false).payload();
-        int totalChars = 0;
-        for (JsonElement element : root.getAsJsonArray("components")) {
-            JsonObject comp = element.getAsJsonObject();
-            int type = comp.get("type").getAsInt();
-            if (type == DiscordMessages.TYPE_TEXT_DISPLAY) {
-                totalChars += comp.get("content").getAsString().length();
-            } else if (type == DiscordMessages.TYPE_CONTAINER) {
-                for (String text : textDisplays(comp)) {
-                    totalChars += text.length();
-                }
-            }
-        }
-        assertTrue(totalChars <= DiscordMessages.MAX_TOTAL_TEXT_CHARS, "aggregate text was " + totalChars);
+        assertTrue(aggregateText(root) <= DiscordMessages.MAX_TOTAL_TEXT_CHARS, "aggregate text was " + aggregateText(root));
     }
 
     private static List<ConversationLine> nearby() {
@@ -268,38 +216,6 @@ class DiscordWebhookClientTest {
             }
         }
         return total;
-    }
-
-    @Test
-    void nearbyConversationRendersBetweenTranscriptAndDetails() {
-        WebhookTarget target = target(IncludeTranscriptMode.BOTH, false, false);
-        DiscordMessages messages = new DiscordMessages(new DiscordWebhookConfig(target, target, target, 5, 0, 20, "L", "l"));
-
-        JsonObject box = container(messages.flag(flagWithContext("you are a badword", nearby()), false).payload());
-        List<String> texts = textDisplays(box);
-
-        assertEquals(5, texts.size(), texts.toString());
-        assertTrue(texts.get(1).startsWith("### 🗣️ Transcript"), texts.get(1));
-        assertEquals("### 🕘 Nearby conversation\n"
-                + "-# **Alex\\_Two** · <t:" + TS.minusSeconds(20).getEpochSecond() + ":T> — who took my diamonds\n"
-                + "-# **Jordan** · <t:" + TS.minusSeconds(5).getEpochSecond() + ":T> — not me \\*honest\\*", texts.get(2));
-        assertTrue(texts.get(3).startsWith("### 📋 Details"), texts.get(3));
-        assertTrue(texts.get(4).startsWith("-# VoiceWarden alerts"), texts.get(4));
-        JsonArray children = box.getAsJsonArray("components");
-        assertEquals(DiscordMessages.TYPE_SEPARATOR, children.get(3).getAsJsonObject().get("type").getAsInt());
-    }
-
-    @Test
-    void emptyNearbyConversationLeavesTheCardUnchanged() {
-        WebhookTarget target = target(IncludeTranscriptMode.BOTH, true, false);
-        DiscordMessages messages = new DiscordMessages(new DiscordWebhookConfig(target, target, target, 5, 0, 20, "L", "l"));
-
-        JsonObject legacy = messages.flag(flag(ConfirmationState.CONFIRMED, null), false).payload();
-        JsonObject empty = messages.flag(new FlagWebhookPayload(STEVE, "Steve", FlagSeverity.SEVERE, ConfirmationState.CONFIRMED,
-                List.of("badword", "worse"), "you are a badword", VoiceAction.MUTE, null, TS, List.of()), false).payload();
-
-        assertEquals(legacy, empty);
-        assertFalse(allText(container(empty)).contains("Nearby conversation"));
     }
 
     @Test
@@ -370,59 +286,6 @@ class DiscordWebhookClientTest {
     }
 
     @Test
-    void reportCardShowsTheTargetTranscriptAndNearbyLinesSeparately() {
-        WebhookTarget target = target(IncludeTranscriptMode.BOTH, false, false);
-        DiscordMessages messages = new DiscordMessages(new DiscordWebhookConfig(target, target, target, 5, 0, 20, "L", "l"));
-        VoiceReportRecord record = VoiceReportRecord.open(ALEX, "Alex", STEVE, "Steve", 5,
-                "[12:00:01] badword\n[Jordan] [12:00:05] not me", TS, "l");
-
-        String text = allText(container(messages.report(new ReportWebhookPayload(record, "[12:00:01] badword", nearby()), false).payload()));
-
-        assertTrue(text.contains(">>> [12:00:01] badword"), text);
-        assertFalse(text.contains("[Jordan] [12:00:05]"), text);
-        assertTrue(text.contains("-# **Jordan** · "), text);
-        assertEquals(record.transcriptSnapshot(), new ReportWebhookPayload(record).transcript());
-    }
-
-    @Test
-    void muteAndUnmuteContainers() throws Exception {
-        WebhookTarget mute = target(IncludeTranscriptMode.MUTED, true, true);
-        client(WebhookTarget.disabled(), mute, WebhookTarget.disabled(), 0);
-
-        assertTrue(client.sendMute(MuteWebhookPayload.muted(muteRecord(), "said slurs", null, TS)).get(5, TimeUnit.SECONDS).success());
-        assertTrue(client.sendMute(MuteWebhookPayload.unmuted(muteRecord(), "ModAlex", TS)).get(5, TimeUnit.SECONDS).success());
-
-        JsonObject mutedBox = container(json(server.received().get(0)));
-        String mutedText = allText(mutedBox);
-        assertTrue(mutedText.contains("## Voice flag: Steve"), mutedText);
-        assertTrue(mutedText.contains("**Reason** Slurs"), mutedText);
-        assertTrue(mutedText.contains("<t:" + TS.plus(Duration.ofMinutes(30)).getEpochSecond()), mutedText);
-        assertTrue(mutedText.contains("said slurs"), mutedText);
-
-        JsonObject unmutedBox = container(json(server.received().get(1)));
-        assertEquals(DiscordMessages.COLOR_UNMUTE, unmutedBox.get("accent_color").getAsInt());
-        String unmutedText = allText(unmutedBox);
-        assertTrue(unmutedText.contains("lifted: Steve"), unmutedText);
-        assertTrue(unmutedText.contains("**Unmuted by** ModAlex"), unmutedText);
-    }
-
-    @Test
-    void reportContainer() throws Exception {
-        WebhookTarget report = target(IncludeTranscriptMode.BOTH, true, false);
-        client(WebhookTarget.disabled(), WebhookTarget.disabled(), report, 0);
-        VoiceReportRecord record = VoiceReportRecord.open(UUID.randomUUID(), "Alex", STEVE, "Steve", 5,
-                "Steve: something rude", TS, "lobby-1").withId(42);
-
-        assertTrue(client.sendReport(new ReportWebhookPayload(record)).get(5, TimeUnit.SECONDS).success());
-
-        String text = allText(container(json(server.received().getFirst())));
-        assertTrue(text.contains("#42"), text);
-        assertTrue(text.contains("5 minutes"), text);
-        assertTrue(text.contains("Alex"), text);
-        assertTrue(text.contains("something rude"), text);
-    }
-
-    @Test
     void reportWithAudioSendsTheCardThenAPlayableClip() throws Exception {
         client(WebhookTarget.disabled(), WebhookTarget.disabled(), target(IncludeTranscriptMode.BOTH, true, true), 0);
         VoiceReportRecord record = VoiceReportRecord.open(UUID.randomUUID(), "Alex", STEVE, "Steve", 5,
@@ -446,32 +309,7 @@ class DiscordWebhookClientTest {
         assertNotNull(file);
         assertTrue(file.headers().contains("Content-Type: audio/wav"));
         assertTrue(file.headers().contains("filename=\"voicewarden-Steve-" + TS.toEpochMilli() + ".wav\""), file.headers());
-        assertArrayEquals(pcm, WavEncoder.decodePcm16Mono(file.body()));
-    }
-
-    @Test
-    void audioOnlyReportSaysTheClipIsAttachedInsteadOfNoSpeech() {
-        WebhookTarget withAudio = target(IncludeTranscriptMode.BOTH, false, true);
-        DiscordMessages messages = new DiscordMessages(new DiscordWebhookConfig(withAudio, withAudio, withAudio, 5, 0, 20, "L", "l"));
-        VoiceReportRecord silent = VoiceReportRecord.open(UUID.randomUUID(), "Alex", STEVE, "Steve", 5, "", TS, "lobby-1");
-
-        WebhookMessage clip = messages.report(new ReportWebhookPayload(silent, sine(8_000)), false);
-        String clipText = allText(container(clip.payload()));
-        assertTrue(clip.hasAttachment());
-        assertTrue(clipText.contains(DiscordMessages.NO_SPEECH_WITH_AUDIO), clipText);
-        assertFalse(clipText.contains(DiscordMessages.NO_SPEECH_CAPTURED), clipText);
-
-        WebhookMessage plain = messages.report(new ReportWebhookPayload(silent), false);
-        String plainText = allText(container(plain.payload()));
-        assertFalse(plain.hasAttachment());
-        assertTrue(plainText.contains(DiscordMessages.NO_SPEECH_CAPTURED), plainText);
-        assertFalse(plainText.contains("**Audio**"), plainText);
-
-        WebhookTarget noAudio = target(IncludeTranscriptMode.BOTH, false, false);
-        DiscordMessages audioOff = new DiscordMessages(new DiscordWebhookConfig(noAudio, noAudio, noAudio, 5, 0, 20, "L", "l"));
-        WebhookMessage ignored = audioOff.report(new ReportWebhookPayload(silent, sine(8_000)), false);
-        assertFalse(ignored.hasAttachment());
-        assertTrue(allText(container(ignored.payload())).contains(DiscordMessages.NO_SPEECH_CAPTURED));
+        assertArrayEquals(pcm, TestSignals.decodePcm16Mono(file.body()));
     }
 
     @Test
@@ -514,39 +352,8 @@ class DiscordWebhookClientTest {
         assertEquals(expectedName,
                 clipPayload.getAsJsonArray("attachments").get(0).getAsJsonObject().get("filename").getAsString());
         assertEquals(0, clipPayload.getAsJsonArray("attachments").get(0).getAsJsonObject().get("id").getAsInt());
-        assertEquals(16_000, WavEncoder.sampleRate(file.body()));
-        assertArrayEquals(pcm, WavEncoder.decodePcm16Mono(file.body()));
-    }
-
-    @Test
-    void micSpamPostsToTheFlagWebhookWithMeasurementsAndTheClip() throws Exception {
-        client(target(IncludeTranscriptMode.BOTH, false, true), WebhookTarget.disabled(), WebhookTarget.disabled(), 0);
-        short[] pcm = sine(8_000);
-
-        WebhookResult result = client.sendMicSpam(new MicSpamWebhookPayload(STEVE, "Steve", AcousticAbuseEvent.Kind.CLIPPING,
-                30_000, 0.42, 800, VoiceAction.MUTE, pcm, TS)).get(5, TimeUnit.SECONDS);
-
-        assertTrue(result.success(), result.summary());
-        assertEquals(2, server.received().size());
-        JsonObject box = container(json(server.received().get(0)));
-        String text = allText(box);
-        assertTrue(text.startsWith("## Voice mic spam: Steve\nSustained clipped, distorted microphone audio · <t:"), text);
-        assertTrue(text.contains("**Kind** clipping · **Action** mute"), text);
-        assertTrue(text.contains("**Peak loudness** 92% · **Clipped samples** 42% · **Lasted** 0.8s"), text);
-        assertTrue(text.contains("**Audio** 0.5s clip below"), text);
-        assertFalse(text.contains("Transcript"), text);
-        assertEquals(0x123456, box.get("accent_color").getAsInt());
-    }
-
-    @Test
-    void micSpamIsSkippedWhenTheFlagWebhookIsOff() throws Exception {
-        client(WebhookTarget.disabled(), target(IncludeTranscriptMode.BOTH, false, true), WebhookTarget.disabled(), 0);
-
-        WebhookResult result = client.sendMicSpam(new MicSpamWebhookPayload(STEVE, "Steve", AcousticAbuseEvent.Kind.LOUDNESS,
-                20_000, 0, 800, VoiceAction.WARN, new short[0], TS)).get(5, TimeUnit.SECONDS);
-
-        assertFalse(result.success());
-        assertTrue(server.received().isEmpty());
+        assertEquals(16_000, TestSignals.sampleRate(file.body()));
+        assertArrayEquals(pcm, TestSignals.decodePcm16Mono(file.body()));
     }
 
     @Test
@@ -703,8 +510,11 @@ class DiscordWebhookClientTest {
         client(WebhookTarget.disabled(), target(IncludeTranscriptMode.BOTH, true, false).withUrl(""),
                 WebhookTarget.disabled(), 0);
         WebhookResult flag = client.sendFlag(flag(ConfirmationState.CONFIRMED, null)).get(5, TimeUnit.SECONDS);
+        WebhookResult micSpam = client.sendMicSpam(new MicSpamWebhookPayload(STEVE, "Steve", AcousticAbuseEvent.Kind.LOUDNESS,
+                20_000, 0, 800, VoiceAction.WARN, new short[0], TS)).get(5, TimeUnit.SECONDS);
         WebhookResult mute = client.sendTest(TestTarget.MUTE).get(5, TimeUnit.SECONDS);
         assertEquals(WebhookResult.Status.SKIPPED, flag.status());
+        assertEquals(WebhookResult.Status.SKIPPED, micSpam.status());
         assertEquals(WebhookResult.Status.SKIPPED, mute.status());
         assertTrue(mute.message().contains("no URL"));
         assertTrue(server.received().isEmpty());

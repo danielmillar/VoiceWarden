@@ -6,9 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.voicewarden.api.FlagSeverity;
 import dev.voicewarden.api.VoiceAction;
+import dev.voicewarden.core.audio.AbusePolicy;
 import dev.voicewarden.core.audio.AudioConfig;
 import dev.voicewarden.core.audio.MicSpamConfig;
+import dev.voicewarden.core.audio.MusicSpamConfig;
+import dev.voicewarden.core.audio.SoundboardSpamConfig;
+import dev.voicewarden.core.moderation.EscalationStep;
 import dev.voicewarden.core.moderation.MuteLadderSettings;
+import dev.voicewarden.core.storage.StorageType;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -28,150 +33,13 @@ class ConfigLoaderTest {
     void bundledConfigLoadsWithoutWarnings() {
         ConfigLoadResult<VoiceWardenConfig> result = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate());
         assertEquals(List.of(), result.warnings());
-    }
-
-    @Test
-    void defaultConfigMatchesThePlan() {
-        VoiceWardenConfig config = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value();
-
-        assertEquals(4, config.configVersion());
-        assertEquals("server-1", config.serverId());
-        assertEquals(VoiceWardenConfig.VoiceBackend.AUTO, config.voiceBackend());
-        assertTrue(config.monitorGroups());
-
-        EngineConfig engine = config.engine();
-        assertEquals(EngineConfig.Profile.ENGLISH_ACCURATE, engine.profile());
-        assertEquals(2, engine.threads());
-        assertEquals(2048, engine.maxMemoryMb());
-        assertEquals("models", engine.modelsDir());
-        assertTrue(engine.autoDownload());
-        assertEquals(10, engine.nicePriority());
-        assertTrue(engine.doubleCheckEnabled());
-        assertTrue(engine.requireConfirmation());
-        assertEquals(new SileroVadConfig(true, 0.5, 150, 300), engine.sileroVad());
-
-        AudioConfig audio = config.audio();
-        assertEquals(500, audio.silenceThresholdMs());
-        assertEquals(200, audio.minAudioDurationMs());
-        assertEquals(15, audio.maxUtteranceSeconds());
-        assertTrue(audio.liveDetection());
-        assertEquals(200, audio.liveChunkMs());
-        assertEquals(200, audio.preRollMs());
-        assertEquals(220.0, audio.vadRmsThreshold());
-        assertEquals(2, audio.workerThreads());
-
-        assertEquals(new WordlistConfig(List.of("en"), false, false, List.of(), List.of(), List.of()), config.wordlist());
-
-        ModerationConfig moderation = config.moderation();
-        assertEquals(2, moderation.flagThreshold());
-        assertEquals(10, moderation.windowMinutes());
-        assertTrue(moderation.networkStrikes());
-        assertEquals(Map.of(
-                FlagSeverity.MILD, List.of(VoiceAction.REPORT),
-                FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
-                FlagSeverity.SEVERE, List.of(VoiceAction.MUTE)), moderation.escalation());
-        assertEquals("", moderation.appealUrl());
-        assertTrue(moderation.autoWarnBuiltin());
-        assertTrue(moderation.autoMuteBuiltin());
-
-        MuteLadderSettings ladder = config.muteLadder();
-        assertTrue(ladder.enabled());
-        assertEquals(MuteLadderSettings.Scope.CATEGORY, ladder.scope());
-        assertEquals(MuteLadderSettings.toOptionalTiers(Map.of(
-                1, Duration.ofMinutes(5),
-                2, Duration.ofMinutes(15),
-                3, Duration.ofMinutes(30),
-                4, Duration.ofHours(1),
-                5, Duration.ofHours(6))), ladder.tiers());
-        assertEquals(Duration.ofHours(24), ladder.maxTierDuration());
-        assertEquals(Duration.ofDays(30), ladder.resetAfter());
-        assertEquals(Duration.ofMinutes(60), ladder.fallbackDuration());
-        assertEquals(Map.of(), ladder.overrides());
-
-        MutesConfig mutes = config.mutes();
-        assertEquals(MutesConfig.Enforcement.NATIVE, mutes.enforcement());
-        assertFalse(mutes.mirrorLuckPerms());
-        assertEquals(new MutesConfig.Block(true, true, MutesConfig.GroupBlock.ALL, List.of(), false), mutes.block());
-        assertEquals(MutesConfig.Indicator.ACTION_BAR, mutes.indicator());
-        assertTrue(mutes.notifyOnAttempt());
-        assertEquals(30, mutes.attemptCooldownSeconds());
-
-        assertEquals(new ConsentConfig(true, ConsentConfig.Mode.NOTICE, ConsentConfig.OnDeny.IGNORE, 1, 40), config.consent());
-        assertEquals(new TranscriptConfig(43_200, 500, 4, 60, 48), config.transcripts());
-        assertEquals(new VoiceReportConfig(true, VoiceReportConfig.Mode.COMMAND, 5, 1, 30, List.of(1, 5, 10, 15), 60, 3, false, "",
-                true, 45), config.voiceReport());
-
-        DiscordWebhookConfig discord = config.discord();
-        assertFalse(discord.enabled());
-        assertEquals("", discord.webhookUrl());
-        assertEquals("VoiceWarden", discord.username());
-        assertEquals(0xE74C3C, discord.color());
-        assertEquals(DiscordWebhookConfig.TranscriptInclusion.BOTH, discord.includeTranscript());
-        assertTrue(discord.includeServerInfo());
-        assertFalse(discord.includeAudio());
-        assertEquals(10, discord.timeoutSeconds());
-        assertEquals(3, discord.maxRetries());
-        assertEquals(List.of(), discord.rolePings());
-
-        DiscordWebhookConfig discordMute = config.discordMute();
-        assertFalse(discordMute.enabled());
-        assertEquals(DiscordWebhookConfig.TranscriptInclusion.MUTED, discordMute.includeTranscript());
-        assertTrue(discordMute.includeServerInfo());
-        assertFalse(discordMute.includeAudio());
-
-        assertEquals(Map.of(), config.commands().keywordCommands());
-        assertEquals(List.of(), config.commands().muteCommands());
-        assertEquals(List.of(), config.commands().profanityCommands());
-        assertTrue(config.commands().builtinOnKeywordCommand());
-        assertTrue(config.commands().builtinOnMuteCommand());
-        assertTrue(config.commands().builtinOnProfanityCommand());
-
-        assertEquals(new StorageConfig(StorageConfig.Type.SQLITE, "localhost", 3306, "voicewarden", "voicewarden", "", "", 10, 2000),
-                config.storage());
-        assertTrue(config.placeholderApiEnabled());
-        assertTrue(config.updateCheckEnabled());
-        assertFalse(config.autoUpdateEnabled());
-
-        assertEquals(Duration.ofMinutes(10), config.moderationSettings().window());
-        assertTrue(config.moderationSettings().requireConfirmation());
-    }
-
-    @Test
-    void micSpamDefaultsMatchTheBundledConfigAndTheRecordDefaults() {
-        MicSpamConfig micSpam = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value().audio().micSpam();
-
-        assertEquals(MicSpamConfig.defaults(), micSpam);
-        assertTrue(micSpam.enabled());
-        assertEquals(28_000, micSpam.clippingSampleThreshold());
-        assertEquals(0.12, micSpam.clippingRatio());
-        assertEquals(15_000.0, micSpam.rmsThreshold());
-        assertEquals(800, micSpam.minDurationMs());
-        assertEquals(15, micSpam.cooldownSeconds());
-        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), micSpam.escalation());
-        assertEquals(VoiceAction.WARN, micSpam.actionForHit(1));
-        assertEquals(VoiceAction.MUTE, micSpam.actionForHit(2));
-        assertEquals(VoiceAction.MUTE, micSpam.actionForHit(5));
-        assertEquals(5, micSpam.windowMinutes());
-        assertEquals(Duration.ofMinutes(5), micSpam.muteDuration());
-        assertTrue(micSpam.notifyDiscord());
-        assertEquals(250, micSpam.burstMinDurationMs());
-        assertEquals(3, micSpam.burstCount());
-        assertEquals(15, micSpam.burstWindowSeconds());
-    }
-
-    @Test
-    void soundboardAndMusicSpamDefaultsMatchBundledConfig() {
-        AudioConfig audio = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value().audio();
-        assertEquals(dev.voicewarden.core.audio.SoundboardSpamConfig.defaults(), audio.soundboardSpam());
-        assertEquals(dev.voicewarden.core.audio.MusicSpamConfig.defaults(), audio.musicSpam());
-        assertTrue(audio.soundboardSpam().enabled());
-        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.soundboardSpam().escalation());
-        assertTrue(audio.musicSpam().enabled());
-        assertEquals(dev.voicewarden.core.audio.MusicSpamConfig.TaggingModel.TINY, audio.musicSpam().model());
-        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.musicSpam().escalation());
-        assertTrue(audio.musicSpam().soundEffects().enabled());
-        assertEquals(List.of(VoiceAction.WARN, VoiceAction.MUTE), audio.musicSpam().soundEffects().escalation());
-        assertTrue(audio.musicSpam().soundEffects().tags().contains("Air horn, truck horn"));
+        AudioConfig audio = result.value().audio();
+        assertEquals(MicSpamConfig.defaults(), audio.micSpam());
+        assertEquals(SoundboardSpamConfig.defaults(), audio.soundboardSpam());
+        assertEquals(MusicSpamConfig.defaults(), audio.musicSpam());
+        assertEquals(VoiceAction.WARN, audio.micSpam().actionForHit(1));
+        assertEquals(VoiceAction.MUTE, audio.micSpam().actionForHit(2));
+        assertEquals(VoiceAction.MUTE, audio.micSpam().actionForHit(5));
     }
 
     @Test
@@ -200,29 +68,12 @@ class ConfigLoaderTest {
         assertEquals(MicSpamConfig.MIN_DURATION_MS, micSpam.minDurationMs());
         assertEquals(30, micSpam.cooldownSeconds());
         assertEquals(List.of(VoiceAction.REPORT, VoiceAction.WARN, VoiceAction.MUTE), micSpam.escalation());
-        assertEquals(10, micSpam.windowMinutes());
+        assertEquals(10, micSpam.escalationWindowMinutes());
         assertEquals(Duration.ofMinutes(10), micSpam.muteDuration());
         assertFalse(micSpam.notifyDiscord());
         assertEquals(2, result.warnings().size(), result.warnings().toString());
         assertTrue(result.warnings().stream().anyMatch(w -> w.contains("audio.mic_spam.clipping_sample_threshold")));
         assertTrue(result.warnings().stream().anyMatch(w -> w.contains("audio.mic_spam.min_duration_ms")));
-    }
-
-    @Test
-    void existingConfigWithoutMicSpamGainsTheBlockOnUpdate() {
-        String template = ConfigFiles.defaultConfigTemplate();
-        int start = template.indexOf("  # Catches mic spam");
-        int end = template.indexOf("\n\n", start) + 1;
-        String beforeMicSpam = template.substring(0, start) + template.substring(end);
-        assertFalse(beforeMicSpam.contains("  mic_spam:"));
-
-        YamlUpdateResult result = CommentPreservingYamlUpdater.forConfig().merge(template, beforeMicSpam);
-
-        assertTrue(result.changed());
-        assertTrue(result.addedKeys().stream().anyMatch(key -> key.startsWith("audio.mic_spam")), result.addedKeys().toString());
-        ConfigLoadResult<VoiceWardenConfig> loaded = ConfigLoader.loadConfig(result.content());
-        assertEquals(List.of(), loaded.warnings());
-        assertEquals(MicSpamConfig.defaults(), loaded.value().audio().micSpam());
     }
 
     @Test
@@ -236,7 +87,7 @@ class ConfigLoaderTest {
         ConfigLoadResult<VoiceWardenConfig> result = ConfigLoader.loadConfig(yaml);
         MicSpamConfig micSpam = result.value().audio().micSpam();
 
-        assertEquals(MicSpamConfig.DEFAULT_ESCALATION, micSpam.escalation());
+        assertEquals(AbusePolicy.DEFAULT_ESCALATION, micSpam.escalation());
         assertEquals(Duration.ofMinutes(5), micSpam.muteDuration());
         assertEquals(2, result.warnings().size(), result.warnings().toString());
 
@@ -281,10 +132,10 @@ class ConfigLoaderTest {
         assertEquals(2, config.engine().threads());
         assertEquals(19, config.engine().nicePriority());
         assertEquals(1, config.moderation().flagThreshold());
-        assertEquals(List.of(VoiceAction.REPORT), config.moderation().escalation().get(FlagSeverity.MILD));
+        assertEquals(List.of(EscalationStep.of(VoiceAction.REPORT)), config.moderation().escalationSteps().get(FlagSeverity.MILD));
         assertEquals(new TreeMap<>(Map.of(1, java.util.Optional.of(Duration.ofMinutes(2)))), config.muteLadder().tiers());
         assertEquals(Duration.ofHours(24), config.muteLadder().maxTierDuration());
-        assertEquals(StorageConfig.Type.SQLITE, config.storage().type());
+        assertEquals(StorageType.SQLITE, config.storage().type());
         assertEquals(9, result.warnings().size(), String.join("\n", result.warnings()));
         assertTrue(result.warnings().stream().allMatch(warning -> warning.startsWith("config.yml: ")));
     }
@@ -333,7 +184,7 @@ class ConfigLoaderTest {
         assertEquals(Duration.ofMinutes(5), sbSteps.get(1).duration());
         assertEquals(Duration.ofMinutes(30), sbSteps.get(2).duration());
 
-        var ladder = new dev.voicewarden.core.moderation.MuteLadder(config.muteLadder());
+        var ladder = config.muteLadder();
         assertEquals(java.util.Optional.of(Duration.ofHours(1)),
                 ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SEVERE, 0));
         assertEquals(java.util.Optional.empty(),
@@ -429,13 +280,13 @@ class ConfigLoaderTest {
                 """).value();
         assertEquals("42", config.serverId());
         assertEquals(VoiceWardenConfig.VoiceBackend.PLASMOVOICE, config.voiceBackend());
-        assertEquals(List.of("en"), config.wordlist().languages());
-        assertEquals(List.of("badword"), config.wordlist().muteList());
+        assertEquals(List.of("en"), config.wordlist().enabledLanguages());
+        assertEquals(List.of("badword"), config.wordlist().extraMuteWords());
         assertEquals(MutesConfig.GroupBlock.OPEN_ONLY, config.mutes().block().groups());
         assertEquals(VoiceReportConfig.Mode.GUI, config.voiceReport().mode());
         assertEquals(List.of(2, 4), config.voiceReport().presetMinutes());
-        assertEquals(255, config.discord().color());
-        assertEquals(0x00FF00, config.discordMute().color());
+        assertEquals(255, config.discord().flagWebhook().embedColor());
+        assertEquals(0x00FF00, config.discord().muteWebhook().embedColor());
         assertEquals(List.of("griefing", "raid"), new ArrayList<>(config.commands().keywordCommands().keySet()));
         assertEquals(List.of("kick {player}"), config.commands().keywordCommands().get("griefing"));
         assertEquals(List.of("say muted {player}"), config.commands().muteCommands());

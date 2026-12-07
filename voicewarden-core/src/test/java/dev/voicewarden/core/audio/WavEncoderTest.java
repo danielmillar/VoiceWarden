@@ -39,22 +39,22 @@ class WavEncoderTest {
     void roundTripsSamples() {
         short[] samples = TestSignals.sine(440, 16_000, 16_000, 20_000, 0);
         byte[] wav = WavEncoder.encodePcm16Mono(samples, 16_000);
-        assertArrayEquals(samples, WavEncoder.decodePcm16Mono(wav));
-        assertEquals(16_000, WavEncoder.sampleRate(wav));
+        assertArrayEquals(samples, TestSignals.decodePcm16Mono(wav));
+        assertEquals(16_000, TestSignals.sampleRate(wav));
     }
 
     @Test
     void finalUtteranceExportsWav() {
         short[] pcm = TestSignals.sine(300, 16_000, 8_000, 5_000, 0);
         FinalUtterance utterance = new FinalUtterance(java.util.UUID.randomUUID(), 1, pcm, 500);
-        assertArrayEquals(pcm, WavEncoder.decodePcm16Mono(utterance.toWav()));
+        assertArrayEquals(pcm, TestSignals.decodePcm16Mono(utterance.toWav()));
     }
 
     @Test
     void rejectsNonWaveInput() {
-        assertThrows(IllegalArgumentException.class, () -> WavEncoder.decodePcm16Mono(new byte[60]));
+        assertThrows(IllegalArgumentException.class, () -> TestSignals.decodePcm16Mono(new byte[60]));
         byte[] wav = WavEncoder.encodePcm16Mono(new short[4], 16_000);
         wav[22] = 2;
-        assertThrows(IllegalArgumentException.class, () -> WavEncoder.decodePcm16Mono(wav));
+        assertThrows(IllegalArgumentException.class, () -> TestSignals.decodePcm16Mono(wav));
     }
 }

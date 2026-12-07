@@ -101,7 +101,7 @@ public final class RuleMatcher {
                 List<Pattern> excludes = rule.excludeRegex().stream()
                         .map(raw -> Pattern.compile(raw, RulesParser.REGEX_FLAGS))
                         .toList();
-                compiledRegex.add(new CompiledRegexRule(rule.id(), rule.category(), rule.severity(), patterns, excludes, lowerAllows));
+                compiledRegex.add(new CompiledRegexRule(rule.id(), rule.severity(), patterns, excludes, lowerAllows));
             }
         }
         AhoCorasickMatcher unified = AhoCorasickMatcher.compile(new ParsedWordlist(merged, languages, wordlist.warnings()), config);
@@ -353,7 +353,6 @@ public final class RuleMatcher {
 
     private record CompiledRegexRule(
             String id,
-            String category,
             FlagSeverity severity,
             List<CompiledPattern> patterns,
             List<Pattern> excludes,

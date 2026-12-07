@@ -16,27 +16,12 @@ public record EngineOptions(
         SileroVadSettings sileroVad,
         AudioTaggingSettings audioTagging) {
 
-    public static final String ARG_PROFILE = "--profile";
-    public static final String ARG_MODELS_DIR = "--models-dir";
-    public static final String ARG_THREADS = "--threads";
-    public static final String ARG_WORKERS = "--workers";
-    public static final String ARG_MAX_QUEUED = "--max-queued";
-    public static final String ARG_NO_AUTO_DOWNLOAD = "--no-auto-download";
-    public static final String ARG_NO_DOUBLE_CHECK = "--no-double-check";
     public static final String ARG_NO_SILERO_VAD = "--no-silero-vad";
-    public static final String ARG_VAD_THRESHOLD = "--vad-threshold";
     public static final String ARG_VAD_MIN_SPEECH_MS = "--vad-min-speech-ms";
-    public static final String ARG_VAD_MIN_SILENCE_MS = "--vad-min-silence-ms";
-    public static final String ARG_NO_AUDIO_TAGGING = "--no-audio-tagging";
-    public static final String ARG_AUDIO_TAGGING_MODEL = "--audio-tagging-model";
 
-    public static final String USAGE = "Usage: voicewarden-engine (" + IpcEndpoint.ARG_SOCKET + " <path> | "
-            + IpcEndpoint.ARG_PORT + " <port>) [" + ARG_PROFILE + " ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] ["
-            + ARG_MODELS_DIR + " <dir>] [" + ARG_THREADS + " <n>] [" + ARG_WORKERS + " <n>] [" + ARG_MAX_QUEUED
-            + " <n>] [" + ARG_NO_AUTO_DOWNLOAD + "] [" + ARG_NO_DOUBLE_CHECK + "] [" + ARG_NO_SILERO_VAD + "] ["
-            + ARG_VAD_THRESHOLD + " <0-1>] [" + ARG_VAD_MIN_SPEECH_MS + " <ms>] [" + ARG_VAD_MIN_SILENCE_MS + " <ms>] ["
-            + ARG_NO_AUDIO_TAGGING + "] [" + ARG_AUDIO_TAGGING_MODEL + " TINY|MINI]\n"
-            + "The supervisor passes the IPC auth token in the VOICEWARDEN_IPC_TOKEN environment variable.";
+    public static final String USAGE = """
+            Usage: voicewarden-engine (--ipc-socket <path> | --ipc-port <port>) [--profile ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] [--models-dir <dir>] [--threads <n>] [--workers <n>] [--max-queued <n>] [--no-auto-download] [--no-double-check] [--no-silero-vad] [--vad-threshold <0-1>] [--vad-min-speech-ms <ms>] [--vad-min-silence-ms <ms>] [--no-audio-tagging] [--audio-tagging-model TINY|MINI]
+            The supervisor passes the IPC auth token in the VOICEWARDEN_IPC_TOKEN environment variable.""";
 
     public EngineOptions {
         Objects.requireNonNull(endpoint, "endpoint");
@@ -47,7 +32,7 @@ public record EngineOptions(
     }
 
     public static int defaultThreads() {
-        return Math.max(1, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+        return Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 4);
     }
 
     public static EngineOptions parse(String[] args) {
@@ -72,19 +57,19 @@ public record EngineOptions(
             switch (arg) {
                 case IpcEndpoint.ARG_SOCKET -> socket = value(args, ++i, arg);
                 case IpcEndpoint.ARG_PORT -> port = value(args, ++i, arg);
-                case ARG_PROFILE -> profile = EngineProfile.parse(value(args, ++i, arg));
-                case ARG_MODELS_DIR -> modelsDir = Path.of(value(args, ++i, arg));
-                case ARG_THREADS -> threads = positive(value(args, ++i, arg), arg);
-                case ARG_WORKERS -> workers = positive(value(args, ++i, arg), arg);
-                case ARG_MAX_QUEUED -> maxQueued = positive(value(args, ++i, arg), arg);
-                case ARG_NO_AUTO_DOWNLOAD -> autoDownload = false;
-                case ARG_NO_DOUBLE_CHECK -> noDoubleCheck = true;
+                case "--profile" -> profile = EngineProfile.parse(value(args, ++i, arg));
+                case "--models-dir" -> modelsDir = Path.of(value(args, ++i, arg));
+                case "--threads" -> threads = positive(value(args, ++i, arg), arg);
+                case "--workers" -> workers = positive(value(args, ++i, arg), arg);
+                case "--max-queued" -> maxQueued = positive(value(args, ++i, arg), arg);
+                case "--no-auto-download" -> autoDownload = false;
+                case "--no-double-check" -> noDoubleCheck = true;
                 case ARG_NO_SILERO_VAD -> sileroVad = false;
-                case ARG_VAD_THRESHOLD -> vadThreshold = fraction(value(args, ++i, arg), arg);
+                case "--vad-threshold" -> vadThreshold = parseFloat(value(args, ++i, arg), arg);
                 case ARG_VAD_MIN_SPEECH_MS -> vadMinSpeechMs = positive(value(args, ++i, arg), arg);
-                case ARG_VAD_MIN_SILENCE_MS -> vadMinSilenceMs = positive(value(args, ++i, arg), arg);
-                case ARG_NO_AUDIO_TAGGING -> audioTagging = false;
-                case ARG_AUDIO_TAGGING_MODEL -> audioTaggingModel = AudioTaggingSettings.Model.parse(value(args, ++i, arg));
+                case "--vad-min-silence-ms" -> vadMinSilenceMs = positive(value(args, ++i, arg), arg);
+                case "--no-audio-tagging" -> audioTagging = false;
+                case "--audio-tagging-model" -> audioTaggingModel = AudioTaggingSettings.Model.parse(value(args, ++i, arg));
                 default -> throw new IllegalArgumentException("Unknown engine argument '" + arg + "'");
             }
         }
@@ -100,10 +85,10 @@ public record EngineOptions(
                 ? IpcEndpoint.fromEngineArgs(new String[] {IpcEndpoint.ARG_SOCKET, socket})
                 : IpcEndpoint.fromEngineArgs(new String[] {IpcEndpoint.ARG_PORT, port});
         boolean doubleCheck = !noDoubleCheck && profile.defaultDoubleCheck() && profile.verifier().isPresent();
-        SileroVadSettings vad = new SileroVadSettings(sileroVad, vadThreshold, vadMinSpeechMs, vadMinSilenceMs);
-        AudioTaggingSettings tagging = new AudioTaggingSettings(audioTagging, audioTaggingModel);
         return new EngineOptions(endpoint, profile, modelsDir.toAbsolutePath().normalize(), threads, workers, maxQueued,
-                autoDownload, doubleCheck, vad, tagging);
+                autoDownload, doubleCheck,
+                new SileroVadSettings(sileroVad, vadThreshold, vadMinSpeechMs, vadMinSilenceMs),
+                new AudioTaggingSettings(audioTagging, audioTaggingModel));
     }
 
     private static String value(String[] args, int index, String flag) {
@@ -113,13 +98,9 @@ public record EngineOptions(
         return args[index];
     }
 
-    private static float fraction(String value, String flag) {
+    private static float parseFloat(String value, String flag) {
         try {
-            float parsed = Float.parseFloat(value.trim());
-            if (!(parsed > 0f && parsed < 1f)) {
-                throw new IllegalArgumentException(flag + " must be between 0 and 1, got " + value);
-            }
-            return parsed;
+            return Float.parseFloat(value.trim());
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(flag + " must be a number between 0 and 1, got '" + value + "'", e);
         }

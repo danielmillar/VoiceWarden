@@ -34,6 +34,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -114,7 +115,7 @@ public final class DiscordWebhookClient implements AutoCloseable {
         executor.shutdownNow();
     }
 
-    private CompletableFuture<WebhookResult> dispatch(WebhookKind kind, MessageSource source) {
+    private CompletableFuture<WebhookResult> dispatch(WebhookKind kind, Supplier<WebhookMessage> source) {
         WebhookTarget target = config.target(kind);
         if (!target.enabled()) {
             return CompletableFuture.completedFuture(WebhookResult.skipped(kind, kind.label() + " webhook is disabled"));
@@ -134,10 +135,10 @@ public final class DiscordWebhookClient implements AutoCloseable {
         }
     }
 
-    private WebhookResult buildAndDeliver(WebhookKind kind, URI baseUri, MessageSource source) {
+    private WebhookResult buildAndDeliver(WebhookKind kind, URI baseUri, Supplier<WebhookMessage> source) {
         WebhookMessage message;
         try {
-            message = source.build();
+            message = source.get();
         } catch (RuntimeException e) {
             LOGGER.warn("Cannot build Discord {} webhook message", kind.label(), e);
             return WebhookResult.failed(kind, 0, 0, "cannot build message: " + e.getMessage());
@@ -250,25 +251,24 @@ public final class DiscordWebhookClient implements AutoCloseable {
         rateLimitUntilMs.computeIfAbsent(key, ignored -> new AtomicLong()).accumulateAndGet(deadline, Math::max);
     }
 
-    private HttpRequest jsonRequest(URI uri, JsonObject payload) {
-        String json = GSON.toJson(payload);
+    private HttpRequest.Builder baseRequest(URI uri, String contentType) {
         return HttpRequest.newBuilder(uri)
                 .timeout(Duration.ofSeconds(config.timeoutSeconds()))
                 .header("User-Agent", USER_AGENT)
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .header("Content-Type", contentType);
+    }
+
+    private HttpRequest jsonRequest(URI uri, JsonObject payload) {
+        return baseRequest(uri, "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(payload), StandardCharsets.UTF_8))
                 .build();
     }
 
     private HttpRequest multipartRequest(URI uri, WebhookMessage message) {
-        String json = GSON.toJson(message.attachmentPayload());
         String boundary = "VoiceWarden" + Long.toHexString(ThreadLocalRandom.current().nextLong())
                 + Long.toHexString(System.nanoTime());
-        return HttpRequest.newBuilder(uri)
-                .timeout(Duration.ofSeconds(config.timeoutSeconds()))
-                .header("User-Agent", USER_AGENT)
-                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, json, message)))
+        return baseRequest(uri, "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, GSON.toJson(message.attachmentPayload()), message)))
                 .build();
     }
 
@@ -405,10 +405,5 @@ public final class DiscordWebhookClient implements AutoCloseable {
             tone[i] = (short) (Math.sin(2 * Math.PI * 440 * i / DiscordMessages.AUDIO_SAMPLE_RATE) * 8000);
         }
         return tone;
-    }
-
-    @FunctionalInterface
-    private interface MessageSource {
-        WebhookMessage build();
     }
 }

@@ -91,71 +91,6 @@ public final class MigrationContext {
         return true;
     }
 
-    public boolean renameKey(String path, String newKey) {
-        Objects.requireNonNull(path, "path");
-        Objects.requireNonNull(newKey, "newKey");
-        String[] parts = path.split("\\.");
-        Optional<ParentList> list = findParentList(parts);
-        if (list.isEmpty()) {
-            return false;
-        }
-        String oldKey = parts[parts.length - 1];
-        int index = indexOf(list.get().entries, oldKey);
-        if (index < 0 || indexOf(list.get().entries, newKey) >= 0) {
-            return false;
-        }
-        YamlOutline.Entry entry = list.get().entries.get(index);
-        if (entry.isInserted()) {
-            return false;
-        }
-        String parentPath = parentPathOf(parts);
-        String newPath = parentPath.isEmpty() ? newKey : parentPath + "." + newKey;
-        entry.renameKey(newKey);
-        markTouched(path);
-        markTouched(newPath);
-        return true;
-    }
-
-    public boolean move(String fromPath, String toPath) {
-        Objects.requireNonNull(fromPath, "fromPath");
-        Objects.requireNonNull(toPath, "toPath");
-        if (fromPath.equals(toPath) || has(toPath)) {
-            return false;
-        }
-        String[] fromParts = fromPath.split("\\.");
-        Optional<ParentList> fromList = findParentList(fromParts);
-        if (fromList.isEmpty()) {
-            return false;
-        }
-        int fromIndex = indexOf(fromList.get().entries, fromParts[fromParts.length - 1]);
-        if (fromIndex < 0) {
-            return false;
-        }
-        String[] toParts = toPath.split("\\.");
-        ParentLocation target = ensureParent(toParts, toParts.length - 1);
-        if (target == null) {
-            return false;
-        }
-        YamlOutline.Entry removed = removeEntryAt(fromList.get().entries, fromIndex, fromParts.length == 1);
-        String targetKey = toParts[toParts.length - 1];
-        List<String> lines = new ArrayList<>();
-        List<String> emitted = removed.emit();
-        int sourceBase = removed.indent;
-        int firstKeyLine = removed.leading.size();
-        for (int i = firstKeyLine; i < emitted.size(); i++) {
-            String line = emitted.get(i);
-            if (i == firstKeyLine && !removed.key.equals(targetKey)) {
-                removed.renameKey(targetKey);
-                line = removed.keyLine;
-            }
-            lines.add(reindent(line, sourceBase, target.childIndent));
-        }
-        target.entries.add(YamlOutline.Entry.inserted(targetKey, target.childIndent, lines));
-        markTouched(fromPath);
-        markTouched(toPath);
-        return true;
-    }
-
     public boolean remove(String path) {
         Objects.requireNonNull(path, "path");
         String[] parts = path.split("\\.");
@@ -271,7 +206,7 @@ public final class MigrationContext {
                     if (!inline.equals("{}") && !inline.equals("null") && !inline.equals("~")) {
                         return null;
                     }
-                    entry.clearInlineValue();
+                    entry.replaceInlineValue("");
                     entry.body.clear();
                 }
             }
@@ -305,29 +240,6 @@ public final class MigrationContext {
         }
         int scaled = leading % 2 == 0 ? leading / 2 * indentStep : leading;
         return " ".repeat(scaled) + line.substring(leading);
-    }
-
-    private static String reindent(String line, int sourceBase, int targetBase) {
-        if (line.isBlank()) {
-            return "";
-        }
-        int indent = YamlOutline.indentOf(line);
-        int relative = Math.max(0, indent - sourceBase);
-        return " ".repeat(targetBase + relative) + line.substring(indent);
-    }
-
-    private static String parentPathOf(String[] parts) {
-        if (parts.length <= 1) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < parts.length - 1; i++) {
-            if (i > 0) {
-                out.append('.');
-            }
-            out.append(parts[i]);
-        }
-        return out.toString();
     }
 
     private static int indexOf(List<YamlOutline.Entry> entries, String key) {

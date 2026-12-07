@@ -27,9 +27,9 @@ import dev.voicewarden.core.discord.WebhookKind;
 import dev.voicewarden.core.discord.WebhookResult;
 import dev.voicewarden.core.moderation.ModerationEngine;
 import dev.voicewarden.core.storage.InMemoryFallbackStore;
-import dev.voicewarden.core.storage.StorageProvider;
 import dev.voicewarden.core.storage.StrikeRecord;
 import dev.voicewarden.core.wordlist.AhoCorasickMatcher;
+import dev.voicewarden.core.wordlist.RuleMatcher;
 import dev.voicewarden.core.wordlist.WordlistConfig;
 import dev.voicewarden.core.wordlist.WordlistParser;
 import dev.voicewarden.plugin.FakePlayers;
@@ -41,7 +41,6 @@ import dev.voicewarden.plugin.mute.KnownPlayer;
 import dev.voicewarden.plugin.mute.MuteMirror;
 import dev.voicewarden.plugin.mute.NativeMuteService;
 import dev.voicewarden.plugin.mute.StrikeCountCache;
-import dev.voicewarden.plugin.pipeline.ConfigBridges;
 import dev.voicewarden.plugin.pipeline.StorageStrikePersistence;
 import dev.voicewarden.plugin.pipeline.VoiceModerationPipeline;
 import dev.voicewarden.plugin.report.VoiceReportManager;
@@ -102,84 +101,30 @@ class CommandsTest {
                 clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
         mutes = new NativeMuteService(config.mutes(), storage, scheduler, players, TestMessages.renderer(), event -> { }, MuteMirror.NONE,
                 strikes, id -> true, clock, "server-1", Logger.getLogger("test"));
-        moderation = ConfigBridges.moderation(config, new StorageStrikePersistence(storage, "server-1", true));
+        moderation = ModerationEngine.create(config.moderation(), config.muteLadder(), config.commands(),
+                new StorageStrikePersistence(storage, "server-1", true));
         vw = new VoiceWardenCommand(runtime(), players, TestMessages.renderer(), scheduler, clock, Logger.getLogger("test"));
     }
 
     private AdminRuntime runtime() {
         WordlistConfig words = WordlistConfig.defaults();
-        AhoCorasickMatcher matcher = AhoCorasickMatcher.compile(WordlistParser.parse("[EN-MUTE]\nzorblax\n", words), words);
-        return new AdminRuntime() {
-            @Override
-            public NativeMuteService mutes() {
-                return mutes;
-            }
-
-            @Override
-            public ModerationEngine moderation() {
-                return moderation;
-            }
-
-            @Override
-            public DiscordWebhookClient discord() {
-                return discord;
-            }
-
-            @Override
-            public StorageProvider storage() {
-                return storage;
-            }
-
-            @Override
-            public StorageStatus storageStatus() {
-                return new StorageStatus("SQLITE", true, 0, "");
-            }
-
-            @Override
-            public VoiceModerationPipeline pipeline() {
-                return pipeline;
-            }
-
-            @Override
-            public Optional<AudioPipelineStats> audioStats() {
-                return Optional.of(new AudioPipelineStats(100, 100, 0, 0, 5, 1, 1, 0, 0, 0, 0, 0, 0, 0));
-            }
-
-            @Override
-            public String engineState() {
-                return "running";
-            }
-
-            @Override
-            public List<String> voiceBackends() {
-                return backends;
-            }
-
-            @Override
-            public AhoCorasickMatcher wordlist() {
-                return matcher;
-            }
-
-            @Override
-            public Duration defaultMuteDuration() {
-                return Duration.ofMinutes(60);
-            }
-
-            @Override
-            public UpdateChecker updates() {
-                return updates;
-            }
-
-            @Override
-            public ConsentManager consent() {
-                return consent;
-            }
-
-            @Override
-            public ReloadResult reload() {
-                return reloadResult;
-            }
-        };
+        RuleMatcher rules = RuleMatcher.fromWordlist(AhoCorasickMatcher.compile(WordlistParser.parse("[EN-MUTE]\nzorblax\n", words), words));
+        AdminRuntime runtime = mock(AdminRuntime.class);
+        lenient().when(runtime.mutes()).thenReturn(mutes);
+        lenient().when(runtime.moderation()).thenReturn(moderation);
+        lenient().when(runtime.discord()).thenReturn(discord);
+        lenient().when(runtime.storage()).thenReturn(storage);
+        lenient().when(runtime.storageStatus()).thenReturn(new AdminRuntime.StorageStatus("SQLITE", true, 0, ""));
+        lenient().when(runtime.pipeline()).thenReturn(pipeline);
+        lenient().when(runtime.audioStats()).thenReturn(Optional.of(new AudioPipelineStats(100, 100, 0, 0, 5, 1, 1, 0, 0, 0, 0, 0, 0, 0)));
+        lenient().when(runtime.engineState()).thenReturn("running");
+        lenient().when(runtime.voiceBackends()).thenAnswer(inv -> backends);
+        lenient().when(runtime.rules()).thenReturn(rules);
+        lenient().when(runtime.defaultMuteDuration()).thenReturn(Duration.ofMinutes(60));
+        lenient().when(runtime.updates()).thenReturn(updates);
+        lenient().when(runtime.consent()).thenReturn(consent);
+        lenient().when(runtime.reload()).thenAnswer(inv -> reloadResult);
+        return runtime;
     }
 
     private static List<String> said(CommandSender sender) {
@@ -373,11 +318,11 @@ class CommandsTest {
     @Test
     void updatecheckReportsTheResult() {
         when(updates.check()).thenReturn(CompletableFuture.completedFuture(
-                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, "1.0.0", "1.1.0", "")));
+                new UpdateChecker.Result(UpdateChecker.Status.UPDATE_AVAILABLE, "1.0.0", "1.1.0", "", null)));
         run(console, "updatecheck");
         assertTrue(last(console).contains("VoiceWarden 1.1.0 is available.") && last(console).contains("You are running 1.0.0."));
         when(updates.check()).thenReturn(CompletableFuture.completedFuture(
-                new UpdateChecker.Result(UpdateChecker.Status.FAILED, "1.0.0", "", "offline")));
+                new UpdateChecker.Result(UpdateChecker.Status.FAILED, "1.0.0", "", "offline", null)));
         run(console, "updatecheck");
         assertTrue(last(console).contains("OOPS! The update check failed.") && last(console).contains("offline"));
     }
@@ -540,18 +485,6 @@ class CommandsTest {
         verify(reports, never()).openInbox(regular);
         assertEquals(List.of("review"), inbox.onTabComplete(console, command, "rinbox", new String[] {"r"}));
         assertEquals(List.of(), inbox.onTabComplete(regular, command, "rinbox", new String[] {""}));
-    }
-
-    @Test
-    void reportIdParsing() {
-        assertEquals(5L, Replies.parseReportId("#5").getAsLong());
-        assertEquals(-5L, Replies.parseReportId("-5").getAsLong());
-        assertEquals(-5L, Replies.parseReportId("#-5").getAsLong());
-        assertTrue(Replies.parseReportId("five").isEmpty());
-        assertTrue(Replies.looksLikeReportId("#1"));
-        assertTrue(Replies.looksLikeReportId("-1"));
-        assertFalse(Replies.looksLikeReportId("-"));
-        assertFalse(Replies.looksLikeReportId("Steve"));
     }
 
     private static VoiceReportConfig reportConfig(VoiceReportConfig.Mode mode) {

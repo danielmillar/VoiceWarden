@@ -8,16 +8,29 @@ import java.util.UUID;
 
 public sealed interface IpcMessage {
 
-    IpcMessageType type();
+    default IpcMessageType type() {
+        return switch (this) {
+            case AuthRequest ignored -> IpcMessageType.AUTH_REQ;
+            case AuthOk ignored -> IpcMessageType.AUTH_OK;
+            case AuthFail ignored -> IpcMessageType.AUTH_FAIL;
+            case Ping ignored -> IpcMessageType.PING;
+            case Pong ignored -> IpcMessageType.PONG;
+            case AudioLiveChunk ignored -> IpcMessageType.AUDIO_LIVE_CHUNK;
+            case AudioFinal ignored -> IpcMessageType.AUDIO_FINAL;
+            case VerifyRequest ignored -> IpcMessageType.VERIFY_REQUEST;
+            case DropUtterance ignored -> IpcMessageType.DROP_UTTERANCE;
+            case AudioTagRequest ignored -> IpcMessageType.AUDIO_TAG_REQUEST;
+            case AudioTagResult ignored -> IpcMessageType.AUDIO_TAG_RESULT;
+            case TranscriptResult ignored -> IpcMessageType.TRANSCRIPT_RESULT;
+            case EngineStatusRequest ignored -> IpcMessageType.ENGINE_STATUS_REQ;
+            case EngineStatusResponse ignored -> IpcMessageType.ENGINE_STATUS_RESP;
+            case Shutdown ignored -> IpcMessageType.SHUTDOWN;
+        };
+    }
 
     record AuthRequest(IpcAuthToken token) implements IpcMessage {
         public AuthRequest {
             Objects.requireNonNull(token, "token");
-        }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUTH_REQ;
         }
     }
 
@@ -26,36 +39,18 @@ public sealed interface IpcMessage {
             Objects.requireNonNull(engineVersion, "engineVersion");
             Objects.requireNonNull(profile, "profile");
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUTH_OK;
-        }
     }
 
     record AuthFail(String reason) implements IpcMessage {
         public AuthFail {
             Objects.requireNonNull(reason, "reason");
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUTH_FAIL;
-        }
     }
 
     record Ping(long nonce) implements IpcMessage {
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.PING;
-        }
     }
 
     record Pong(long nonce) implements IpcMessage {
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.PONG;
-        }
     }
 
     record AudioLiveChunk(UUID playerId, long utteranceId, int chunkIndex, boolean endOfUtterance, short[] pcm16)
@@ -66,18 +61,10 @@ public sealed interface IpcMessage {
         }
 
         @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUDIO_LIVE_CHUNK;
-        }
-
-        @Override
         public boolean equals(Object o) {
-            return o instanceof AudioLiveChunk other
-                    && playerId.equals(other.playerId)
-                    && utteranceId == other.utteranceId
-                    && chunkIndex == other.chunkIndex
-                    && endOfUtterance == other.endOfUtterance
-                    && Arrays.equals(pcm16, other.pcm16);
+            return o instanceof AudioLiveChunk other && playerId.equals(other.playerId)
+                    && utteranceId == other.utteranceId && chunkIndex == other.chunkIndex
+                    && endOfUtterance == other.endOfUtterance && Arrays.equals(pcm16, other.pcm16);
         }
 
         @Override
@@ -99,16 +86,9 @@ public sealed interface IpcMessage {
         }
 
         @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUDIO_FINAL;
-        }
-
-        @Override
         public boolean equals(Object o) {
-            return o instanceof AudioFinal other
-                    && playerId.equals(other.playerId)
-                    && utteranceId == other.utteranceId
-                    && requestDoubleCheck == other.requestDoubleCheck
+            return o instanceof AudioFinal other && playerId.equals(other.playerId)
+                    && utteranceId == other.utteranceId && requestDoubleCheck == other.requestDoubleCheck
                     && Arrays.equals(pcm16, other.pcm16);
         }
 
@@ -132,16 +112,9 @@ public sealed interface IpcMessage {
         }
 
         @Override
-        public IpcMessageType type() {
-            return IpcMessageType.VERIFY_REQUEST;
-        }
-
-        @Override
         public boolean equals(Object o) {
-            return o instanceof VerifyRequest other
-                    && playerId.equals(other.playerId)
-                    && utteranceId == other.utteranceId
-                    && primaryTranscript.equals(other.primaryTranscript)
+            return o instanceof VerifyRequest other && playerId.equals(other.playerId)
+                    && utteranceId == other.utteranceId && primaryTranscript.equals(other.primaryTranscript)
                     && Arrays.equals(pcm16, other.pcm16);
         }
 
@@ -161,11 +134,6 @@ public sealed interface IpcMessage {
         public DropUtterance {
             Objects.requireNonNull(playerId, "playerId");
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.DROP_UTTERANCE;
-        }
     }
 
     record AudioTag(String name, float score) {
@@ -181,16 +149,9 @@ public sealed interface IpcMessage {
         }
 
         @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUDIO_TAG_REQUEST;
-        }
-
-        @Override
         public boolean equals(Object o) {
-            return o instanceof AudioTagRequest other
-                    && playerId.equals(other.playerId)
-                    && utteranceId == other.utteranceId
-                    && durationMs == other.durationMs
+            return o instanceof AudioTagRequest other && playerId.equals(other.playerId)
+                    && utteranceId == other.utteranceId && durationMs == other.durationMs
                     && Arrays.equals(pcm16, other.pcm16);
         }
 
@@ -218,11 +179,6 @@ public sealed interface IpcMessage {
             Objects.requireNonNull(playerId, "playerId");
             topTags = topTags == null ? List.of() : List.copyOf(topTags);
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.AUDIO_TAG_RESULT;
-        }
     }
 
     record TranscriptResult(
@@ -241,18 +197,9 @@ public sealed interface IpcMessage {
             Objects.requireNonNull(text, "text");
             Objects.requireNonNull(language, "language");
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.TRANSCRIPT_RESULT;
-        }
     }
 
     record EngineStatusRequest() implements IpcMessage {
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.ENGINE_STATUS_REQ;
-        }
     }
 
     record EngineStatusResponse(
@@ -267,17 +214,8 @@ public sealed interface IpcMessage {
         public EngineStatusResponse {
             Objects.requireNonNull(profile, "profile");
         }
-
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.ENGINE_STATUS_RESP;
-        }
     }
 
     record Shutdown() implements IpcMessage {
-        @Override
-        public IpcMessageType type() {
-            return IpcMessageType.SHUTDOWN;
-        }
     }
 }

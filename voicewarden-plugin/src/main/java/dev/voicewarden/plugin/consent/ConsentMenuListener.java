@@ -38,15 +38,13 @@ public final class ConsentMenuListener implements Listener {
         if (!(event.getWhoClicked() instanceof Player player) || event.getRawSlot() >= ConsentMenuHolder.SIZE) {
             return;
         }
-        ConsentMenuHolder.Action action = ConsentMenuHolder.actionAt(event.getRawSlot());
-        if (action == null) {
-            return;
-        }
         int shownVersion = holder.rulesVersion() > 0 ? holder.rulesVersion() : consent.config().rulesVersion();
-        switch (action) {
-            case ACCEPT -> consent.accept(player, shownVersion);
-            case RULES -> consent.showRules(player);
-            case DENY -> consent.deny(player, shownVersion);
+        switch (event.getRawSlot()) {
+            case ConsentMenuHolder.ACCEPT_SLOT -> consent.accept(player, shownVersion);
+            case ConsentMenuHolder.RULES_SLOT -> consent.showRules(player);
+            case ConsentMenuHolder.DENY_SLOT -> consent.deny(player, shownVersion);
+            default -> {
+            }
         }
     }
 

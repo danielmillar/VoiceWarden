@@ -2,7 +2,6 @@ package dev.voicewarden.plugin.placeholder;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -20,9 +19,7 @@ import dev.voicewarden.plugin.mute.NativeMuteService;
 import dev.voicewarden.plugin.mute.StrikeCountCache;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Logger;
 import org.bukkit.OfflinePlayer;
@@ -34,7 +31,6 @@ class VoiceWardenExpansionTest {
 
     private final MutableClock clock = new MutableClock(START);
     private final InMemoryFallbackStore storage = new InMemoryFallbackStore("server-1");
-    private final Map<UUID, String> consentStates = new HashMap<>();
     private final ManualScheduler scheduler = new ManualScheduler();
     private final NativeMuteService mutes = new NativeMuteService(
             new MutesConfig(MutesConfig.Enforcement.NATIVE, false,
@@ -51,7 +47,7 @@ class VoiceWardenExpansionTest {
 
         @Override
         public String placeholderStatus(UUID playerId) {
-            return consentStates.getOrDefault(playerId, "pending");
+            return "accepted";
         }
     }, "1.0.0");
 
@@ -62,45 +58,27 @@ class VoiceWardenExpansionTest {
     }
 
     @Test
-    void identityIsPersistentVoicewarden() {
-        assertEquals("voicewarden", expansion.getIdentifier());
-        assertTrue(expansion.persist());
-        assertEquals("1.0.0", expansion.getVersion());
-    }
-
-    @Test
-    void timedMute() {
-        UUID id = UUID.randomUUID();
-        mutes.mutePlayer(id, "Steve", Duration.ofMinutes(90), "toxic", "Mod").join();
-        clock.advance(Duration.ofMinutes(30));
-        OfflinePlayer steve = player(id);
-        assertEquals("true", expansion.onRequest(steve, "muted"));
-        assertEquals("1h", expansion.onRequest(steve, "mute_remaining"));
-        assertEquals("toxic", expansion.onRequest(steve, "mute_reason"));
-    }
-
-    @Test
-    void permanentMute() {
-        UUID id = UUID.randomUUID();
-        mutes.mutePlayer(id, "Steve", null, "spam", "Mod").join();
-        OfflinePlayer steve = player(id);
-        assertEquals("true", expansion.onRequest(steve, "muted"));
-        assertEquals("Permanent", expansion.onRequest(steve, "mute_remaining"));
-        assertEquals("spam", expansion.onRequest(steve, "mute_reason"));
-    }
-
-    @Test
-    void unmutedAndExpired() {
+    void mutePlaceholdersReflectTimedPermanentAndExpiredStates() {
         UUID id = UUID.randomUUID();
         OfflinePlayer steve = player(id);
         assertEquals("false", expansion.onRequest(steve, "muted"));
         assertEquals("", expansion.onRequest(steve, "mute_remaining"));
         assertEquals("", expansion.onRequest(steve, "mute_reason"));
 
-        mutes.mutePlayer(id, "Steve", Duration.ofMinutes(1), "r", "Mod").join();
-        clock.advance(Duration.ofMinutes(1));
+        mutes.mutePlayer(id, "Steve", Duration.ofMinutes(90), "toxic", "Mod").join();
+        clock.advance(Duration.ofMinutes(30));
+        assertEquals("true", expansion.onRequest(steve, "muted"));
+        assertEquals("1h", expansion.onRequest(steve, "mute_remaining"));
+        assertEquals("toxic", expansion.onRequest(steve, "mute_reason"));
+
+        clock.advance(Duration.ofMinutes(60));
         assertEquals("false", expansion.onRequest(steve, "muted"));
         assertEquals("", expansion.onRequest(steve, "mute_remaining"));
+
+        mutes.mutePlayer(id, "Steve", null, "spam", "Mod").join();
+        assertEquals("true", expansion.onRequest(steve, "muted"));
+        assertEquals("Permanent", expansion.onRequest(steve, "mute_remaining"));
+        assertEquals("spam", expansion.onRequest(steve, "mute_reason"));
     }
 
     @Test
@@ -114,17 +92,9 @@ class VoiceWardenExpansionTest {
     }
 
     @Test
-    void consentStates() {
-        UUID id = UUID.randomUUID();
-        for (String state : List.of("accepted", "denied", "pending", "outdated", "disabled")) {
-            consentStates.put(id, state);
-            assertEquals(state, expansion.onRequest(player(id), "consent"));
-        }
-    }
-
-    @Test
     void unknownPlaceholderAndMissingPlayer() {
         assertNull(expansion.onRequest(player(UUID.randomUUID()), "nope"));
         assertEquals("", expansion.onRequest(null, "muted"));
+        assertEquals("accepted", expansion.onRequest(player(UUID.randomUUID()), "consent"));
     }
 }

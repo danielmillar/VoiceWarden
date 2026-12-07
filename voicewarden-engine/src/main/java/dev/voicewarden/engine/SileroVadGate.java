@@ -120,15 +120,13 @@ public final class SileroVadGate implements SpeechGate {
     }
 
     @Override
-    public void close() {
-        synchronized (this) {
-            if (closed) {
-                return;
-            }
-            closed = true;
-            idle.forEach(Vad::release);
-            idle.clear();
+    public synchronized void close() {
+        if (closed) {
+            return;
         }
+        closed = true;
+        idle.forEach(Vad::release);
+        idle.clear();
     }
 
     private Vad borrow() {

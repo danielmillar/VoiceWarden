@@ -73,26 +73,19 @@ class IpcFrameCodecTest {
         assertEquals(message.hashCode(), decoded.hashCode());
     }
 
-    @ParameterizedTest
-    @MethodSource("everyMessage")
-    void roundTripsThroughStream(IpcMessage message) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        IpcFrameCodec.writeFrame(out, message);
-        assertEquals(message, IpcFrameCodec.readFrame(new ByteArrayInputStream(out.toByteArray())));
-    }
-
     @Test
     void readsBackToBackFramesThenCleanEof() throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         List<IpcMessage> messages = everyMessage().toList();
+        var writer = Channels.newChannel(out);
         for (IpcMessage message : messages) {
-            IpcFrameCodec.writeFrame(out, message);
+            IpcFrameCodec.writeFrame(writer, message);
         }
-        ByteArrayInputStream in = new ByteArrayInputStream(out.toByteArray());
+        var reader = Channels.newChannel(new ByteArrayInputStream(out.toByteArray()));
         for (IpcMessage message : messages) {
-            assertEquals(message, IpcFrameCodec.readFrame(in));
+            assertEquals(message, IpcFrameCodec.readFrame(reader));
         }
-        assertThrows(EOFException.class, () -> IpcFrameCodec.readFrame(in));
+        assertThrows(EOFException.class, () -> IpcFrameCodec.readFrame(reader));
     }
 
     @Test
@@ -105,7 +98,7 @@ class IpcFrameCodecTest {
         ByteBuffer frame = IpcFrameCodec.encode(message);
         assertEquals(IpcFrameCodec.HEADER_BYTES + 16 + 8 + 1 + 4 + pcm.length * 2, frame.remaining());
         IpcMessage.AudioFinal decoded = (IpcMessage.AudioFinal) IpcFrameCodec.readFrame(
-                new ByteArrayInputStream(frame.array()));
+                Channels.newChannel(new ByteArrayInputStream(frame.array())));
         assertArrayEquals(pcm, decoded.pcm16());
     }
 
@@ -145,7 +138,7 @@ class IpcFrameCodecTest {
     void rejectsOversizedLengthBeforeAllocating() {
         byte[] header = ByteBuffer.allocate(5).putInt(IpcFrameCodec.MAX_PAYLOAD_BYTES + 1).put((byte) 0x04).array();
         IpcProtocolException e = assertThrows(IpcProtocolException.class,
-                () -> IpcFrameCodec.readFrame(new ByteArrayInputStream(header)));
+                () -> IpcFrameCodec.readFrame(Channels.newChannel(new ByteArrayInputStream(header))));
         assertTrue(e.getMessage().contains("outside"));
         byte[] negative = ByteBuffer.allocate(5).putInt(-1).put((byte) 0x04).array();
         assertThrows(IpcProtocolException.class,
@@ -165,7 +158,7 @@ class IpcFrameCodecTest {
     void rejectsUnknownMessageType() {
         byte[] frame = ByteBuffer.allocate(5).putInt(0).put((byte) 0x55).array();
         IpcProtocolException e = assertThrows(IpcProtocolException.class,
-                () -> IpcFrameCodec.readFrame(new ByteArrayInputStream(frame)));
+                () -> IpcFrameCodec.readFrame(Channels.newChannel(new ByteArrayInputStream(frame))));
         assertTrue(e.getMessage().contains("0x55"));
     }
 
@@ -175,9 +168,9 @@ class IpcFrameCodecTest {
         for (int cut = 1; cut < full.length; cut++) {
             byte[] truncated = Arrays.copyOf(full, cut);
             assertThrows(IpcProtocolException.class,
-                    () -> IpcFrameCodec.readFrame(new ByteArrayInputStream(truncated)), "cut at " + cut);
+                    () -> IpcFrameCodec.readFrame(Channels.newChannel(new ByteArrayInputStream(truncated))), "cut at " + cut);
         }
-        assertThrows(EOFException.class, () -> IpcFrameCodec.readFrame(new ByteArrayInputStream(new byte[0])));
+        assertThrows(EOFException.class, () -> IpcFrameCodec.readFrame(Channels.newChannel(new ByteArrayInputStream(new byte[0]))));
     }
 
     @Test
@@ -238,7 +231,7 @@ class IpcFrameCodecTest {
 
     private static byte[] frameBytes(IpcMessage message) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        IpcFrameCodec.writeFrame(out, message);
+        IpcFrameCodec.writeFrame(Channels.newChannel(out), message);
         return out.toByteArray();
     }
 

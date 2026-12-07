@@ -16,12 +16,12 @@ public final class ModerationEngine {
     private static final int LOCK_STRIPES = 64;
 
     private final ModerationSettings settings;
-    private final MuteLadder ladder;
+    private final MuteLadderSettings ladder;
     private final StrikeTracker tracker;
     private final CustomCommandPlanner commands;
     private final ReentrantLock[] locks = new ReentrantLock[LOCK_STRIPES];
 
-    public ModerationEngine(ModerationSettings settings, MuteLadder ladder, StrikeTracker tracker, CustomCommandPlanner commands) {
+    public ModerationEngine(ModerationSettings settings, MuteLadderSettings ladder, StrikeTracker tracker, CustomCommandPlanner commands) {
         this.settings = Objects.requireNonNull(settings, "settings");
         this.ladder = Objects.requireNonNull(ladder, "ladder");
         this.tracker = Objects.requireNonNull(tracker, "tracker");
@@ -36,7 +36,7 @@ public final class ModerationEngine {
             MuteLadderSettings ladder,
             CustomCommandSettings commands,
             StrikePersistence persistence) {
-        return new ModerationEngine(settings, new MuteLadder(ladder), new StrikeTracker(persistence, settings.window()),
+        return new ModerationEngine(settings, ladder, new StrikeTracker(persistence, settings.window()),
                 new CustomCommandPlanner(commands));
     }
 
@@ -44,7 +44,7 @@ public final class ModerationEngine {
         return settings;
     }
 
-    public MuteLadder ladder() {
+    public MuteLadderSettings ladder() {
         return ladder;
     }
 

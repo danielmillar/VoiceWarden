@@ -12,8 +12,11 @@ public enum EngineProfile {
                     "c8676e5ff9ac2a85296e53ee0fd4d5fb1db6770e7a7647166eeafe349ade6834",
                     ModelKind.ONLINE_TRANSDUCER,
                     ""),
-            Verifiers.WHISPER_DISTIL_SMALL_EN,
-            true,
+            ModelArtifact.sherpaRelease(
+                    "sherpa-onnx-whisper-distil-small.en",
+                    "1483a4ddd62ea2e892a366262740f4dd5e24fc6effecbdf277c5b2d34600f7f1",
+                    ModelKind.OFFLINE_WHISPER,
+                    ""),
             "en"),
     ENGLISH_ACCURATE(
             ModelArtifact.sherpaRelease(
@@ -22,7 +25,6 @@ public enum EngineProfile {
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
             null,
-            false,
             "en"),
     MULTILANG(
             ModelArtifact.sherpaRelease(
@@ -31,7 +33,6 @@ public enum EngineProfile {
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
             null,
-            false,
             "auto"),
     MULTILANG_GLOBAL(
             ModelArtifact.sherpaRelease(
@@ -40,20 +41,17 @@ public enum EngineProfile {
                     ModelKind.OFFLINE_WHISPER,
                     ""),
             null,
-            false,
             "auto");
 
     public static final EngineProfile DEFAULT = ENGLISH_ACCURATE;
 
     private final ModelArtifact primary;
     private final ModelArtifact verifier;
-    private final boolean defaultDoubleCheck;
     private final String defaultLanguage;
 
-    EngineProfile(ModelArtifact primary, ModelArtifact verifier, boolean defaultDoubleCheck, String defaultLanguage) {
+    EngineProfile(ModelArtifact primary, ModelArtifact verifier, String defaultLanguage) {
         this.primary = primary;
         this.verifier = verifier;
-        this.defaultDoubleCheck = defaultDoubleCheck;
         this.defaultLanguage = defaultLanguage;
     }
 
@@ -70,7 +68,7 @@ public enum EngineProfile {
     }
 
     public boolean defaultDoubleCheck() {
-        return defaultDoubleCheck;
+        return verifier != null;
     }
 
     public String defaultLanguage() {
@@ -89,16 +87,5 @@ public enum EngineProfile {
         }
         throw new IllegalArgumentException("Unknown engine profile '" + value + "'. Valid profiles: "
                 + Arrays.stream(values()).map(Enum::name).collect(Collectors.joining(", ")));
-    }
-
-    private static final class Verifiers {
-        static final ModelArtifact WHISPER_DISTIL_SMALL_EN = ModelArtifact.sherpaRelease(
-                "sherpa-onnx-whisper-distil-small.en",
-                "1483a4ddd62ea2e892a366262740f4dd5e24fc6effecbdf277c5b2d34600f7f1",
-                ModelKind.OFFLINE_WHISPER,
-                "");
-
-        private Verifiers() {
-        }
     }
 }

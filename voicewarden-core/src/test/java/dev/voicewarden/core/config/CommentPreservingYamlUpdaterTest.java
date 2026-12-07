@@ -320,7 +320,9 @@ class CommentPreservingYamlUpdaterTest {
         assertEquals(EngineConfig.Profile.MULTILANG, config.engine().profile());
         VoiceWardenConfig defaults = ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate()).value();
         assertEquals(defaults.moderation(), config.moderation());
-        assertEquals(defaults.storage(), config.storage());
+        assertEquals(defaults.storage().type(), config.storage().type());
+        assertEquals(defaults.storage().host(), config.storage().host());
+        assertEquals("survival", config.storage().serverId());
         assertEquals(defaults.muteLadder(), config.muteLadder());
         assertFalse(ConfigFiles.updateConfig(dir).changed());
 

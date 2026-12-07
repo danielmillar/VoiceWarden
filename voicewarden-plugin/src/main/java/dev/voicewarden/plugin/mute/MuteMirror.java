@@ -12,11 +12,13 @@ public interface MuteMirror {
 
     MuteMirror NONE = new MuteMirror() {
         @Override
-        public void apply(UUID playerId, @Nullable Duration duration) {
+        public CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration) {
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
-        public void remove(UUID playerId) {
+        public CompletableFuture<Void> removeAsync(UUID playerId) {
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
@@ -25,19 +27,9 @@ public interface MuteMirror {
         }
     };
 
-    void apply(UUID playerId, @Nullable Duration duration);
+    CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration);
 
-    void remove(UUID playerId);
-
-    default CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration) {
-        apply(playerId, duration);
-        return CompletableFuture.completedFuture(null);
-    }
-
-    default CompletableFuture<Void> removeAsync(UUID playerId) {
-        remove(playerId);
-        return CompletableFuture.completedFuture(null);
-    }
+    CompletableFuture<Void> removeAsync(UUID playerId);
 
     boolean isAvailable();
 

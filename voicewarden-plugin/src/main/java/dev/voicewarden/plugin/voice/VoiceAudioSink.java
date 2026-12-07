@@ -9,20 +9,6 @@ import org.jetbrains.annotations.Nullable;
 
 public interface VoiceAudioSink {
 
-    VoiceAudioSink NONE = new VoiceAudioSink() {
-        @Override
-        public void submitOpus(UUID playerId, byte[] opus, int offset, int length) {
-        }
-
-        @Override
-        public void speakingStopped(UUID playerId) {
-        }
-
-        @Override
-        public void playerLeft(UUID playerId) {
-        }
-    };
-
     void submitOpus(UUID playerId, byte[] opus, int offset, int length);
 
     void speakingStopped(UUID playerId);

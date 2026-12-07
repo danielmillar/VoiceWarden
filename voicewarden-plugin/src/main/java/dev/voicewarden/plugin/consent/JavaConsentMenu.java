@@ -13,7 +13,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 
-public final class JavaConsentMenu implements ConsentPrompt {
+public final class JavaConsentMenu {
 
     private final MessageRenderer messages;
 
@@ -21,7 +21,6 @@ public final class JavaConsentMenu implements ConsentPrompt {
         this.messages = Objects.requireNonNull(messages, "messages");
     }
 
-    @Override
     public void open(Player player, ConsentManager manager) {
         ConsentMenuHolder holder = new ConsentMenuHolder(manager.config().rulesVersion());
         Inventory inventory = Bukkit.createInventory(holder, ConsentMenuHolder.SIZE, render(player, MessageKey.CONSENT_GUI_TITLE));

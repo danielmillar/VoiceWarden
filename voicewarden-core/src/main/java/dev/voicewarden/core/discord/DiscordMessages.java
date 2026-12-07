@@ -69,13 +69,9 @@ public final class DiscordMessages {
         }
         String transcript = target.includeTranscript().includesFlagged() && !payload.transcript().isBlank()
                 ? payload.transcript() : null;
-        AudioAttachment audio = audio(target, payload.pcm16kAudio(), payload.playerName(), payload.timestamp());
-        if (audio.note() != null) {
-            details.add("**Audio** " + audio.note());
-        }
+        AudioAttachment audio = attachAudio(target, details, payload.pcm16kAudio(), payload.playerName(), payload.timestamp());
         List<ConversationLine> context = target.includeTranscript().includesFlagged() ? payload.contextLines() : List.of();
-        int color = target.embedColor() > 0 ? target.embedColor() : flagAccentColor(payload);
-        return containerMessage(target, color, title, summary, transcript, context, details, audio);
+        return containerMessage(target, resolveColor(target, flagAccentColor(payload)), title, summary, transcript, context, details, audio);
     }
 
     public WebhookMessage micSpam(MicSpamWebhookPayload payload, boolean test) {
@@ -86,12 +82,8 @@ public final class DiscordMessages {
         details.add("**Player** " + payload.playerName() + " (`" + payload.playerId() + "`)");
         details.add("**Kind** " + payload.kind().label() + " · **Action** " + payload.actionTaken().name().toLowerCase(Locale.ROOT));
         details.add(acousticMetrics(payload));
-        AudioAttachment audio = audio(target, payload.pcm16kAudio(), payload.playerName(), payload.timestamp());
-        if (audio.note() != null) {
-            details.add("**Audio** " + audio.note());
-        }
-        int color = target.embedColor() > 0 ? target.embedColor() : actionAccentColor(payload.actionTaken());
-        return containerMessage(target, color, title, summary, null, List.of(), details, audio);
+        AudioAttachment audio = attachAudio(target, details, payload.pcm16kAudio(), payload.playerName(), payload.timestamp());
+        return containerMessage(target, resolveColor(target, actionAccentColor(payload.actionTaken())), title, summary, null, List.of(), details, audio);
     }
 
     private static String acousticTitle(AcousticAbuseEvent.Kind kind) {
@@ -165,15 +157,10 @@ public final class DiscordMessages {
                 ? payload.transcript() : null;
         AudioAttachment audio = payload.isUnmute()
                 ? AudioAttachment.NONE
-                : audio(target, payload.pcm16kAudio(), mute.playerName(), payload.timestamp());
-        if (audio.note() != null) {
-            details.add("**Audio** " + audio.note());
-        }
+                : attachAudio(target, details, payload.pcm16kAudio(), mute.playerName(), payload.timestamp());
         List<ConversationLine> context = !payload.isUnmute() && target.includeTranscript().includesMuted()
                 ? payload.contextLines() : List.of();
-        int color = payload.isUnmute()
-                ? COLOR_UNMUTE
-                : (target.embedColor() > 0 ? target.embedColor() : COLOR_MUTE);
+        int color = payload.isUnmute() ? COLOR_UNMUTE : resolveColor(target, COLOR_MUTE);
         return containerMessage(target, color, title, summary, transcript, context, details, audio);
     }
 
@@ -187,17 +174,13 @@ public final class DiscordMessages {
         details.add("**Reporter** " + report.reporterName() + " (`" + report.reporterId() + "`)");
         String window = report.windowMinutes() + (report.windowMinutes() == 1 ? " minute" : " minutes");
         details.add("**Window** " + window + (report.id() > 0 ? " · **Report ID** #" + report.id() : ""));
-        AudioAttachment audio = audio(target, payload.pcm16kAudio(), report.targetName(), report.createdAt());
-        if (audio.note() != null) {
-            details.add("**Audio** " + audio.note());
-        }
+        AudioAttachment audio = attachAudio(target, details, payload.pcm16kAudio(), report.targetName(), report.createdAt());
         boolean includeTranscript = target.includeTranscript() != IncludeTranscriptMode.NONE;
         String transcript = includeTranscript
                 ? reportTranscript(payload.transcript(), audio.wav() != null)
                 : null;
         List<ConversationLine> context = includeTranscript ? payload.contextLines() : List.of();
-        int color = target.embedColor() > 0 ? target.embedColor() : COLOR_REPORT;
-        return containerMessage(target, color, title, summary, transcript, context, details, audio);
+        return containerMessage(target, resolveColor(target, COLOR_REPORT), title, summary, transcript, context, details, audio);
     }
 
     private static String reportTranscript(String snapshot, boolean audioAttached) {
@@ -280,21 +263,9 @@ public final class DiscordMessages {
             List<ConversationLine> context,
             List<String> details,
             AudioAttachment audio) {
-        JsonObject root = new JsonObject();
-        root.addProperty("flags", FLAG_IS_COMPONENTS_V2);
-        if (!target.username().isEmpty()) {
-            root.addProperty("username", truncate(target.username(), MAX_USERNAME));
-        }
-        if (!target.avatarUrl().isEmpty()) {
-            root.addProperty("avatar_url", target.avatarUrl());
-        }
         List<String> roles = target.rolePingIds().stream().filter(id -> id.chars().allMatch(Character::isDigit)).toList();
-        JsonObject allowedMentions = new JsonObject();
-        allowedMentions.add("parse", new JsonArray());
-        JsonArray allowedRoles = new JsonArray();
-        roles.forEach(allowedRoles::add);
-        allowedMentions.add("roles", allowedRoles);
-        root.add("allowed_mentions", allowedMentions);
+        JsonObject root = webhookEnvelope(target, roles);
+        root.addProperty("flags", FLAG_IS_COMPONENTS_V2);
 
         String rolePings = roles.isEmpty()
                 ? null
@@ -304,19 +275,16 @@ public final class DiscordMessages {
         String footerText = footerLine(target);
         String footerContent = footerText.isEmpty() ? null : "-# " + truncate(footerText, MAX_FOOTER);
 
-        int nonTranscriptChars = textLength(rolePings) + headerContent.length()
-                + detailsContent.length() + textLength(footerContent);
+        int nonTranscriptChars = sumLengths(rolePings, headerContent, detailsContent, footerContent);
         if (nonTranscriptChars > MAX_TOTAL_TEXT_CHARS && footerContent != null) {
             int maxFooter = Math.max(0, MAX_TOTAL_TEXT_CHARS - (nonTranscriptChars - footerContent.length()));
             footerContent = maxFooter >= 4 ? truncate(footerContent, maxFooter) : null;
-            nonTranscriptChars = textLength(rolePings) + headerContent.length()
-                    + detailsContent.length() + textLength(footerContent);
+            nonTranscriptChars = sumLengths(rolePings, headerContent, detailsContent, footerContent);
         }
         if (nonTranscriptChars > MAX_TOTAL_TEXT_CHARS) {
             int maxDetails = Math.max(16, MAX_TOTAL_TEXT_CHARS - (nonTranscriptChars - detailsContent.length()));
             detailsContent = truncate(detailsContent, maxDetails);
-            nonTranscriptChars = textLength(rolePings) + headerContent.length()
-                    + detailsContent.length() + textLength(footerContent);
+            nonTranscriptChars = sumLengths(rolePings, headerContent, detailsContent, footerContent);
         }
 
         List<String> contextRows = context.stream().map(DiscordMessages::contextRow).toList();
@@ -326,8 +294,7 @@ public final class DiscordMessages {
             if (availableForTranscript < MIN_TRANSCRIPT && footerContent != null && footerContent.length() > MIN_TRANSCRIPT) {
                 int reducedFooter = Math.max(MIN_TRANSCRIPT, footerContent.length() - (MIN_TRANSCRIPT - availableForTranscript));
                 footerContent = truncate(footerContent, reducedFooter);
-                nonTranscriptChars = textLength(rolePings) + headerContent.length()
-                        + detailsContent.length() + textLength(footerContent);
+                nonTranscriptChars = sumLengths(rolePings, headerContent, detailsContent, footerContent);
                 availableForTranscript = MAX_TOTAL_TEXT_CHARS - nonTranscriptChars - TRANSCRIPT_PREFIX.length();
             }
             int contextReserve = Math.min(Math.min(contextLength(contextRows), CONTEXT_RESERVE),
@@ -375,9 +342,7 @@ public final class DiscordMessages {
         return new WebhookMessage(root, audioFollowUpPayload(target, audio.fileName()), audio.wav(), audio.fileName());
     }
 
-    // Discord Components V2 File blocks (type 13) only render download cards; a standard attachment
-    // message with matching webhook identity merges beneath the card with Discord's inline audio player.
-    private static JsonObject audioFollowUpPayload(WebhookTarget target, String fileName) {
+    private static JsonObject webhookEnvelope(WebhookTarget target, List<String> roles) {
         JsonObject root = new JsonObject();
         if (!target.username().isEmpty()) {
             root.addProperty("username", truncate(target.username(), MAX_USERNAME));
@@ -387,7 +352,36 @@ public final class DiscordMessages {
         }
         JsonObject allowedMentions = new JsonObject();
         allowedMentions.add("parse", new JsonArray());
+        if (roles != null) {
+            JsonArray allowedRoles = new JsonArray();
+            roles.forEach(allowedRoles::add);
+            allowedMentions.add("roles", allowedRoles);
+        }
         root.add("allowed_mentions", allowedMentions);
+        return root;
+    }
+
+    private static int sumLengths(String a, String b, String c, String d) {
+        return textLength(a) + textLength(b) + textLength(c) + textLength(d);
+    }
+
+    private static int resolveColor(WebhookTarget target, int fallback) {
+        return target.embedColor() > 0 ? target.embedColor() : fallback;
+    }
+
+    private static AudioAttachment attachAudio(
+            WebhookTarget target, List<String> details, short[] pcm, String playerName, Instant timestamp) {
+        AudioAttachment attachment = audio(target, pcm, playerName, timestamp);
+        if (attachment.note() != null) {
+            details.add("**Audio** " + attachment.note());
+        }
+        return attachment;
+    }
+
+    // Discord Components V2 File blocks (type 13) only render download cards; a standard attachment
+    // message with matching webhook identity merges beneath the card with Discord's inline audio player.
+    private static JsonObject audioFollowUpPayload(WebhookTarget target, String fileName) {
+        JsonObject root = webhookEnvelope(target, null);
         JsonArray attachments = new JsonArray();
         JsonObject attachment = new JsonObject();
         attachment.addProperty("id", 0);

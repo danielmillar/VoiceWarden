@@ -35,14 +35,15 @@ public final class ChestReportMenus implements ReportMenus {
         Inventory inventory = Bukkit.createInventory(holder, rowsFor(targets.size()),
                 noItalic(messages.render(MessageKey.REPORT_GUI_TITLE, reporter, Map.of("player", "a player"))));
         holder.attach(inventory);
-        holder.targetSlots().forEach((slot, target) -> {
+        for (int slot = 0; slot < Math.min(targets.size(), MAX_SIZE); slot++) {
+            KnownPlayer target = targets.get(slot);
             ItemStack head = ItemStack.of(Material.PLAYER_HEAD);
             head.editMeta(SkullMeta.class, meta -> {
                 meta.setOwningPlayer(Bukkit.getOfflinePlayer(target.id()));
                 meta.displayName(noItalic(messages.renderTemplate("<accent><player>", reporter, Map.of("player", target.name()))));
             });
             inventory.setItem(slot, head);
-        });
+        }
         reporter.openInventory(inventory);
     }
 
@@ -52,12 +53,13 @@ public final class ChestReportMenus implements ReportMenus {
         Inventory inventory = Bukkit.createInventory(holder, rowsFor(minutes.size()),
                 noItalic(messages.render(MessageKey.REPORT_GUI_TITLE, reporter, Map.of("player", targetName))));
         holder.attach(inventory);
-        holder.windowSlots().forEach((slot, window) -> {
-            ItemStack clock = ItemStack.of(Material.CLOCK, Math.max(1, Math.min(64, window)));
+        for (int slot = 0; slot < Math.min(minutes.size(), MAX_SIZE); slot++) {
+            int window = minutes.get(slot);
+            ItemStack clock = ItemStack.of(Material.CLOCK, Math.clamp(window, 1, 64));
             clock.editMeta(meta -> meta.displayName(noItalic(messages.render(
                     MessageKey.REPORT_GUI_PRESET_NAME, reporter, Map.of("minutes", Integer.toString(window), "player", targetName)))));
             inventory.setItem(slot, clock);
-        });
+        }
         reporter.openInventory(inventory);
     }
 

@@ -8,8 +8,6 @@ public interface TaskScheduler {
 
     TaskHandle runGlobal(Runnable task);
 
-    TaskHandle runGlobalDelayed(Runnable task, long delayTicks);
-
     TaskHandle runGlobalFixedRate(Runnable task, long initialDelayTicks, long periodTicks);
 
     TaskHandle runAsync(Runnable task);

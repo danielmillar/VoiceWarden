@@ -70,21 +70,16 @@ public final class VerifiedDownloader {
             long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
             LOG.info("Downloading {} ({})", url, length > 0 ? formatBytes(length) : "unknown size");
             streamTo(body, part, digest, length);
+            String actual = Sha256.hex(digest);
+            if (expectedSha256.isPresent()) {
+                Sha256.verify(expectedSha256.get(), actual, part);
+            } else {
+                LOG.warn("No SHA-256 is pinned for {}; downloaded file hashes to {}. Place '{}' next to it to pin it.",
+                        url, actual, destination.getFileName() + Sha256.SIDECAR_SUFFIX);
+            }
         } catch (IOException | RuntimeException e) {
             Files.deleteIfExists(part);
             throw e;
-        }
-        String actual = Sha256.hex(digest);
-        if (expectedSha256.isPresent()) {
-            try {
-                Sha256.verify(expectedSha256.get(), actual, part);
-            } catch (IOException e) {
-                Files.deleteIfExists(part);
-                throw e;
-            }
-        } else {
-            LOG.warn("No SHA-256 is pinned for {}; downloaded file hashes to {}. Place '{}' next to it to pin it.",
-                    url, actual, destination.getFileName() + Sha256.SIDECAR_SUFFIX);
         }
         Files.move(part, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }

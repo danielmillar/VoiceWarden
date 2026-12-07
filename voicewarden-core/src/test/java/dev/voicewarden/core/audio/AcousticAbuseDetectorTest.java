@@ -3,7 +3,6 @@ package dev.voicewarden.core.audio;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dev.voicewarden.api.VoiceAction;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,10 +19,15 @@ class AcousticAbuseDetectorTest {
 
     private long nowMs = 1_000_000L;
 
+    private static MicSpamConfig config(boolean enabled, int cooldownSeconds) {
+        MicSpamConfig d = MicSpamConfig.defaults();
+        return new MicSpamConfig(enabled, d.clippingSampleThreshold(), d.clippingRatio(), d.rmsThreshold(),
+                d.minDurationMs(), d.burstMinDurationMs(), d.burstCount(), d.burstWindowSeconds(),
+                new AbusePolicy(cooldownSeconds, d.escalationSteps(), d.escalationWindowMinutes(), d.muteDuration(), true));
+    }
+
     private static MicSpamConfig config(int cooldownSeconds) {
-        MicSpamConfig defaults = MicSpamConfig.defaults();
-        return new MicSpamConfig(true, defaults.clippingSampleThreshold(), defaults.clippingRatio(), defaults.rmsThreshold(),
-                defaults.minDurationMs(), cooldownSeconds, defaults.escalation(), defaults.windowMinutes(), defaults.muteDuration(), true);
+        return config(true, cooldownSeconds);
     }
 
     private List<AcousticAbuseEvent> feed(AcousticAbuseDetector detector, short[] pcm) {
@@ -225,10 +229,7 @@ class AcousticAbuseDetectorTest {
         detector.reconfigure(config(15));
         assertTrue(feed(detector, clippedSine(2_000, 90_000)).isEmpty(), "a reload must not reset the cooldown");
 
-        MicSpamConfig defaults = MicSpamConfig.defaults();
-        detector.reconfigure(new MicSpamConfig(false, defaults.clippingSampleThreshold(), defaults.clippingRatio(),
-                defaults.rmsThreshold(), defaults.minDurationMs(), 0, defaults.escalation(), defaults.windowMinutes(),
-                defaults.muteDuration(), true));
+        detector.reconfigure(config(false, 0));
         nowMs += 60_000;
         assertTrue(feed(detector, clippedSine(3_000, 90_000)).isEmpty());
     }
@@ -251,18 +252,23 @@ class AcousticAbuseDetectorTest {
         assertEquals(AcousticAbuseEvent.Kind.CLIPPING, sink.abuse.getFirst().kind());
     }
 
-    @Test
-    void sessionReportsEarrapeThatWentThroughTheOpusCodec() {
+    private static TestSignals.RecordingSink feedOpusSession(short[] pcm48k) {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
         PlayerAudioSession session = new PlayerAudioSession(PLAYER, AudioConfig.defaults(), new ConcentusOpusAudioDecoder(), sink,
                 new AtomicLong()::incrementAndGet, new PipelineCounters());
         PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
         long at = 5_000;
-        for (byte[] packet : TestSignals.encodeOpus(squareWave48k(3_000))) {
+        for (byte[] packet : TestSignals.encodeOpus(pcm48k)) {
             frame.fillOpus(PLAYER, packet, 0, packet.length, at);
             session.onFrame(frame);
             at += FRAME_MS;
         }
+        return sink;
+    }
+
+    @Test
+    void sessionReportsEarrapeThatWentThroughTheOpusCodec() {
+        TestSignals.RecordingSink sink = feedOpusSession(squareWave48k(3_000));
 
         assertEquals(1, sink.abuse.size(), "a full-scale square wave must survive Opus and the decimator");
         AcousticAbuseEvent event = sink.abuse.getFirst();
@@ -272,9 +278,6 @@ class AcousticAbuseDetectorTest {
 
     @Test
     void sessionReportsAnOverdrivenScreamThatWentThroughTheOpusCodecAsClipping() {
-        TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
-        PlayerAudioSession session = new PlayerAudioSession(PLAYER, AudioConfig.defaults(), new ConcentusOpusAudioDecoder(), sink,
-                new AtomicLong()::incrementAndGet, new PipelineCounters());
         short[] scream = new short[3_000 * AudioFormat.SAMPLES_PER_MS_48K];
         for (int i = 0; i < scream.length; i++) {
             double t = (double) i / AudioFormat.SAMPLE_RATE_48K;
@@ -284,13 +287,7 @@ class AcousticAbuseDetectorTest {
             }
             scream[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(1.5 * 32_767 * harmonics)));
         }
-        PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
-        long at = 5_000;
-        for (byte[] packet : TestSignals.encodeOpus(scream)) {
-            frame.fillOpus(PLAYER, packet, 0, packet.length, at);
-            session.onFrame(frame);
-            at += FRAME_MS;
-        }
+        TestSignals.RecordingSink sink = feedOpusSession(scream);
 
         assertEquals(1, sink.abuse.size());
         AcousticAbuseEvent event = sink.abuse.getFirst();
@@ -300,21 +297,12 @@ class AcousticAbuseDetectorTest {
 
     @Test
     void sessionIgnoresLoudSpeechThatWentThroughTheOpusCodec() {
-        TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
-        PlayerAudioSession session = new PlayerAudioSession(PLAYER, AudioConfig.defaults(), new ConcentusOpusAudioDecoder(), sink,
-                new AtomicLong()::incrementAndGet, new PipelineCounters());
         short[] speech16k = shouting(4_000, 34_000, 220, 80);
         short[] speech48k = new short[speech16k.length * 3];
         for (int i = 0; i < speech48k.length; i++) {
             speech48k[i] = speech16k[i / 3];
         }
-        PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
-        long at = 5_000;
-        for (byte[] packet : TestSignals.encodeOpus(speech48k)) {
-            frame.fillOpus(PLAYER, packet, 0, packet.length, at);
-            session.onFrame(frame);
-            at += FRAME_MS;
-        }
+        TestSignals.RecordingSink sink = feedOpusSession(speech48k);
 
         assertTrue(sink.abuse.isEmpty());
         assertTrue(sink.finals.size() + sink.chunks.size() > 0, "the shouting is still passed on as speech");
