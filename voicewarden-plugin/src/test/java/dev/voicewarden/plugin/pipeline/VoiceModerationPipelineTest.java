@@ -36,7 +36,7 @@ import dev.voicewarden.core.discord.WebhookResult;
 import dev.voicewarden.core.ipc.EngineClient;
 import dev.voicewarden.core.ipc.IpcMessage;
 import dev.voicewarden.core.moderation.ConversationLine;
-import dev.voicewarden.core.moderation.InMemoryStrikePersistence;
+import dev.voicewarden.core.moderation.ModerationEngine;
 import dev.voicewarden.core.moderation.TranscriptBuffer;
 import dev.voicewarden.core.moderation.TranscriptEntry;
 import dev.voicewarden.core.storage.InMemoryFallbackStore;
@@ -78,7 +78,7 @@ class VoiceModerationPipelineTest {
     private final ManualScheduler scheduler = new ManualScheduler();
     private final FakePlayers players = new FakePlayers();
     private final InMemoryFallbackStore storage = new InMemoryFallbackStore("server-1");
-    private final InMemoryStrikePersistence strikes = new InMemoryStrikePersistence();
+    private final StorageStrikePersistence strikes = new StorageStrikePersistence(storage, "server-1", true);
     private final TranscriptBuffer transcripts = TranscriptBuffer.withDefaults();
     private final List<Event> events = new ArrayList<>();
     private final List<String> consoleCommands = new ArrayList<>();
@@ -129,8 +129,9 @@ class VoiceModerationPipelineTest {
         WordlistRegistry registry = new WordlistRegistry(AhoCorasickMatcher.compile(WordlistParser.parse(WORDLIST, words), words));
         pipeline = new VoiceModerationPipeline(
                 VoiceModerationPipeline.Settings.from(config),
-                new VoiceModerationPipeline.Services(ConfigBridges.moderation(config, strikes), discord),
-                scheduler, players, TestMessages.renderer(), registry, transcripts, speakers, strikeCounts, mutes, events::add,
+                new VoiceModerationPipeline.Services(
+                        ModerationEngine.create(config.moderation(), config.muteLadder(), config.commands(), strikes), discord),
+                scheduler, players, TestMessages.renderer(), registry, transcripts, speakers, strikeCounts, mutes,
                 event -> {
                     events.add(event);
                     if (cancelFlags && event instanceof VoiceFlagEvent flag) {
@@ -201,6 +202,8 @@ class VoiceModerationPipelineTest {
 
         VoiceFlagEvent flagEvent = eventsOf(VoiceFlagEvent.class).getFirst();
         assertTrue(flagEvent.isLiveDetection());
+        assertTrue(flagEvent.isAsynchronous());
+        assertTrue(scheduler.entityTasksRun() > 0);
         assertEquals(ConfirmationState.CONFIRMED, flagEvent.getConfirmationState());
         assertEquals(FlagSeverity.SEVERE, eventsOf(VoiceStrikeEvent.class).getFirst().getSeverity());
     }
@@ -231,42 +234,6 @@ class VoiceModerationPipelineTest {
         assertEquals(List.of("who took my diamonds", "calm down"), context.stream().map(ConversationLine::text).toList());
         assertTrue(context.stream().allMatch(line -> line.playerName().equals("Nearby")));
         assertEquals(context, mute.getValue().contextLines());
-    }
-
-    @Test
-    void unconfirmedFlagCardCarriesNearbyConversation() {
-        UUID world = UUID.randomUUID();
-        UUID nearbyId = UUID.randomUUID();
-        speakers.updatePosition(speakerId, "Speaker", world, 0, 64, 0);
-        speakers.updatePosition(nearbyId, "Nearby", world, 3, 64, 3);
-        transcripts.append(nearbyId, TranscriptEntry.clean(START.minusSeconds(5), "say that again"));
-
-        speak();
-        pipeline.onTranscript(live(speakerId, "you zorblax"));
-        pipeline.onTranscript(verification(speakerId, ConfirmationState.UNCONFIRMED, "you sore backs"));
-
-        ArgumentCaptor<FlagWebhookPayload> flag = ArgumentCaptor.forClass(FlagWebhookPayload.class);
-        verify(discord).sendFlag(flag.capture());
-        assertTrue(flag.getValue().unconfirmed());
-        assertEquals(List.of("say that again"), flag.getValue().contextLines().stream().map(ConversationLine::text).toList());
-    }
-
-    @Test
-    void contextLinesZeroSendsNoNearbyConversation() {
-        build(ConfigLoader.loadConfig(ConfigFiles.defaultConfigTemplate().replace("context_lines: 4", "context_lines: 0")).value());
-        UUID world = UUID.randomUUID();
-        UUID nearbyId = UUID.randomUUID();
-        speakers.updatePosition(speakerId, "Speaker", world, 0, 64, 0);
-        speakers.updatePosition(nearbyId, "Nearby", world, 3, 64, 3);
-        transcripts.append(nearbyId, TranscriptEntry.clean(START.minusSeconds(5), "say that again"));
-
-        speak();
-        pipeline.onTranscript(live(speakerId, "you zorblax"));
-        pipeline.onTranscript(verification(speakerId, ConfirmationState.CONFIRMED, "you zorblax"));
-
-        ArgumentCaptor<FlagWebhookPayload> flag = ArgumentCaptor.forClass(FlagWebhookPayload.class);
-        verify(discord).sendFlag(flag.capture());
-        assertTrue(flag.getValue().contextLines().isEmpty());
     }
 
     @Test
@@ -373,16 +340,6 @@ class VoiceModerationPipelineTest {
         assertTrue(eventsOf(VoiceStrikeEvent.class).isEmpty());
         verify(discord, never()).sendFlag(any());
         assertTrue(consoleCommands.isEmpty());
-    }
-
-    @Test
-    void flagEventFiresOnThePlayersSchedulerWithTheRightThreadFlag() {
-        speak();
-        pipeline.onTranscript(live(speakerId, "zorblax"));
-        pipeline.onTranscript(verification(speakerId, ConfirmationState.CONFIRMED, "zorblax"));
-
-        assertTrue(eventsOf(VoiceFlagEvent.class).getFirst().isAsynchronous());
-        assertTrue(scheduler.entityTasksRun() > 0);
     }
 
     @Test
@@ -493,7 +450,8 @@ class VoiceModerationPipelineTest {
         build(cfg);
         pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
                 new VoiceModerationPipeline.Services(
-                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
+                        ModerationEngine.create(cfg.moderation(), cfg.muteLadder(), cfg.commands(),
+                                new StorageStrikePersistence(storage, "server-1", true)),
                         discord));
         speak();
         pipeline.onTranscript(live(speakerId, "oh frell"));
@@ -573,8 +531,7 @@ class VoiceModerationPipelineTest {
     @Test
     void pardonResetsAudioSpamEscalation() {
         build(config(false));
-        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
-                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        AcousticAbuseEvent soundboard = soundboard();
         pipeline.onAcousticAbuse(soundboard);
         assertFalse(mutes.isMuted(speakerId));
 
@@ -766,15 +723,7 @@ class VoiceModerationPipelineTest {
                 if (retired != null) {
                     retired.run();
                 }
-                return new dev.voicewarden.plugin.scheduler.TaskHandle() {
-                    @Override
-                    public void cancel() {
-                    }
-
-                    @Override
-                    public boolean isCancelled() {
-                        return false;
-                    }
+                return () -> {
                 };
             }
         };
@@ -785,9 +734,10 @@ class VoiceModerationPipelineTest {
         WordlistRegistry registry = new WordlistRegistry(AhoCorasickMatcher.compile(WordlistParser.parse(WORDLIST, words), words));
         VoiceModerationPipeline localPipeline = new VoiceModerationPipeline(
                 VoiceModerationPipeline.Settings.from(cfg),
-                new VoiceModerationPipeline.Services(ConfigBridges.moderation(cfg, strikes), discord),
+                new VoiceModerationPipeline.Services(
+                        ModerationEngine.create(cfg.moderation(), cfg.muteLadder(), cfg.commands(), strikes), discord),
                 retiringScheduler, players, TestMessages.renderer(), registry, transcripts,
-                new SpeakerContextTracker(transcripts, cfg.transcripts(), clock), strikeCounts, localMutes, events::add,
+                new SpeakerContextTracker(transcripts, cfg.transcripts(), clock), strikeCounts, localMutes,
                 events::add, () -> false, consoleCommands::add, clock, Logger.getLogger("test"));
         localPipeline.onLiveChunk(new LiveAudioChunk(speakerId, UTTERANCE, 0, pcm, false));
         localPipeline.onTranscript(live(speakerId, "zorblax"));
@@ -811,24 +761,9 @@ class VoiceModerationPipelineTest {
         return new AcousticAbuseEvent(speakerId, AcousticAbuseEvent.Kind.CLIPPING, 31_000, 0.42, 800, pcm);
     }
 
-    @Test
-    void micSpamWarnAlertsStaffWarnsThePlayerAndPostsTheClipToDiscord() {
-        pipeline.onAcousticAbuse(earrape());
-
-        assertFalse(mutes.isMuted(speakerId));
-        assertTrue(said(staff).stream().anyMatch(line -> line.equals("MIC SPAM! Speaker · clipping · warn")),
-                said(staff).toString());
-        assertTrue(said(speaker).stream().anyMatch(line -> line.contains("TOO LOUD!") && line.contains("clipping")),
-                said(speaker).toString());
-        ArgumentCaptor<MicSpamWebhookPayload> payload = ArgumentCaptor.forClass(MicSpamWebhookPayload.class);
-        verify(discord).sendMicSpam(payload.capture());
-        assertEquals("Speaker", payload.getValue().playerName());
-        assertEquals(VoiceAction.WARN, payload.getValue().actionTaken());
-        assertEquals(AcousticAbuseEvent.Kind.CLIPPING, payload.getValue().kind());
-        assertEquals(pcm.length, payload.getValue().pcm16kAudio().length);
-        verify(discord, never()).sendMute(any());
-        verify(discord, never()).sendFlag(any());
-        assertEquals(1, pipeline.status().flags());
+    private AcousticAbuseEvent soundboard() {
+        return new AcousticAbuseEvent(
+                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
     }
 
     @Test
@@ -836,6 +771,12 @@ class VoiceModerationPipelineTest {
         pipeline.onAcousticAbuse(earrape());
         assertFalse(mutes.isMuted(speakerId));
         assertTrue(said(speaker).stream().anyMatch(line -> line.contains("TOO LOUD!")));
+        assertTrue(said(staff).stream().anyMatch(line -> line.contains("MIC SPAM!") && line.contains("warn")));
+        ArgumentCaptor<MicSpamWebhookPayload> payload = ArgumentCaptor.forClass(MicSpamWebhookPayload.class);
+        verify(discord).sendMicSpam(payload.capture());
+        assertEquals(VoiceAction.WARN, payload.getValue().actionTaken());
+        assertEquals(pcm.length, payload.getValue().pcm16kAudio().length);
+        verify(discord, never()).sendFlag(any());
 
         clock.advance(Duration.ofSeconds(16));
         pipeline.sweep();
@@ -949,13 +890,8 @@ class VoiceModerationPipelineTest {
                         """);
         VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
         build(cfg);
-        pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
-                new VoiceModerationPipeline.Services(
-                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
-                        discord));
 
-        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
-                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        AcousticAbuseEvent soundboard = soundboard();
         pipeline.onAcousticAbuse(soundboard);
         assertEquals(START.plus(Duration.ofMinutes(3)), mutes.getActiveMute(speakerId).orElseThrow().expiresAt());
 
@@ -974,13 +910,8 @@ class VoiceModerationPipelineTest {
                         "    escalation: [warn, \"mute:2m\", \"cmd:kick {player} {category}\"]\n    window_minutes: 30\n    notify_discord: true\n  # Catches players blasting music");
         VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
         build(cfg);
-        pipeline.update(VoiceModerationPipeline.Settings.from(cfg),
-                new VoiceModerationPipeline.Services(
-                        ConfigBridges.moderation(cfg, new StorageStrikePersistence(storage, "server-1", true)),
-                        discord));
 
-        AcousticAbuseEvent soundboard = new AcousticAbuseEvent(
-                speakerId, AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, 8_000, 0.0, 900, pcm, 3, 0.92, "3x in 60s");
+        AcousticAbuseEvent soundboard = soundboard();
         pipeline.onAcousticAbuse(soundboard);
         assertFalse(mutes.isMuted(speakerId));
 

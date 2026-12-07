@@ -136,11 +136,6 @@ class VoiceBackendManagerTest {
         }
 
         @Override
-        public boolean isAvailable() {
-            return true;
-        }
-
-        @Override
         public void register() {
             active = true;
             registrations++;

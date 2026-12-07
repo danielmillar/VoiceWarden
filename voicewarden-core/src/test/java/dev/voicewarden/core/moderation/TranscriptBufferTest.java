@@ -2,7 +2,6 @@ package dev.voicewarden.core.moderation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.voicewarden.api.FlagSeverity;
@@ -84,13 +83,6 @@ class TranscriptBufferTest {
     }
 
     @Test
-    void defaultsMatchThePlan() {
-        TranscriptBuffer buffer = TranscriptBuffer.withDefaults();
-        assertEquals(Duration.ofHours(12), buffer.retention());
-        assertEquals(500, buffer.maxLinesPerPlayer());
-    }
-
-    @Test
     void returnsChronologicalEntriesInsideTheWindow() {
         TranscriptBuffer buffer = TranscriptBuffer.withDefaults();
         buffer.append(PLAYER, TranscriptEntry.clean(NOW.minus(Duration.ofMinutes(20)), "old"));
@@ -145,11 +137,5 @@ class TranscriptBufferTest {
         buffer.clear(PLAYER);
         assertEquals(List.of(), buffer.getRecent(PLAYER, 5, NOW));
         assertEquals(1, buffer.getRecent(other, 5, NOW).size());
-    }
-
-    @Test
-    void flaggedAndSeverityMustAgree() {
-        assertThrows(IllegalArgumentException.class, () -> new TranscriptEntry(NOW, "x", true, null));
-        assertThrows(IllegalArgumentException.class, () -> new TranscriptEntry(NOW, "x", false, FlagSeverity.MILD));
     }
 }

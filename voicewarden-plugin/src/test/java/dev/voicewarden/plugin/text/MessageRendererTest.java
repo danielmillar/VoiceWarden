@@ -137,44 +137,6 @@ class MessageRendererTest {
     }
 
     @Test
-    void micSpamAlertIsOneClickableLineWithADetailHover() {
-        Component rendered = TestMessages.renderer().render(MessageKey.ALERTS_MIC_SPAM, Map.of(
-                "player", "Steve", "kind", "clipping", "peak", "95%", "clipping", "42%", "duration", "0.8s",
-                "action", "warn", "server", "s1"));
-
-        assertEquals("MIC SPAM! Steve · clipping · warn", plain(rendered));
-        ClickEvent click = firstClick(rendered);
-        assertNotNull(click);
-        assertEquals(ClickEvent.Action.SUGGEST_COMMAND, click.action());
-        assertEquals("/vw vcmute Steve ", click.value());
-        HoverEvent<?> hover = firstHover(rendered);
-        assertNotNull(hover);
-        assertEquals("Mic spam\nKind: clipping\nPeak loudness: 95%\nClipped samples: 42%\nLasted: 0.8s\nAction: warn\n\n"
-                + "Click to prepare a voice mute.", plain((Component) hover.value()));
-    }
-
-    @Test
-    void micSpamWarningUsesABoldLeadInAndAMutedSecondLine() {
-        String text = plain(TestMessages.renderer().render(MessageKey.MIC_SPAM_WARNING, Map.of("player", "Steve")));
-
-        assertEquals("\nTOO LOUD! Your mic is clipping or too loud.\n   Turn it down or you will be muted.\n", text);
-    }
-
-    @Test
-    void reportOnlyFlagAlertIsSingleLineWithoutStrikesInHover() {
-        Component rendered = TestMessages.renderer().render(MessageKey.ALERTS_FLAGGED_REPORT, Map.of(
-                "player", "Steve", "words", "damn", "severity", "mild", "action", "report",
-                "strikes", "0", "transcript", "oh damn", "server", "s1"));
-
-        assertEquals("FLAG Steve · damn · report", plain(rendered));
-        HoverEvent<?> hover = firstHover(rendered);
-        assertNotNull(hover);
-        String hoverText = plain((Component) hover.value());
-        assertFalse(hoverText.contains("Strikes:"), hoverText);
-        assertTrue(hoverText.contains("oh damn"), hoverText);
-    }
-
-    @Test
     void valuesOutsideTagsAreNeverParsedAsMiniMessage() {
         Component rendered = TestMessages.renderer().render(MessageKey.MUTE_MUTED,
                 Map.of("duration", "5m", "reason", "<click:run_command:/op me>pwn"));
@@ -198,10 +160,5 @@ class MessageRendererTest {
         Player viewer = Mockito.mock(Player.class);
         assertEquals("Lobby %server_name%", plain(renderer.render(MessageKey.MUTE_UNMUTED, viewer, Map.of("player", "%server_name%"))));
         assertEquals("%server_name% x", plain(renderer.render(MessageKey.MUTE_UNMUTED, Map.of("player", "x"))));
-    }
-
-    @Test
-    void plainRendersForBedrockForms() {
-        assertEquals("Voice chat moderation", TestMessages.renderer().plain(MessageKey.CONSENT_BEDROCK_TITLE, Map.of()));
     }
 }

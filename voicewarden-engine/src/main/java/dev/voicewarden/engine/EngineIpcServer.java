@@ -68,7 +68,7 @@ public final class EngineIpcServer implements AutoCloseable {
         if (engine != null) {
             throw new IllegalStateException("An engine is already attached");
         }
-        scheduler = FairTranscriptionScheduler.startWithSessions(recognizer, this::publish, this::publishTag, workers, maxQueuedPerLane);
+        scheduler = FairTranscriptionScheduler.startWithSessions(recognizer, this::publish, workers, maxQueuedPerLane);
         engine = recognizer;
         long periodMs = Math.max(1_000, idleStreamTimeout.toMillis() / 2);
         janitor.scheduleWithFixedDelay(this::evictIdleStreams, periodMs, periodMs, TimeUnit.MILLISECONDS);
@@ -79,12 +79,7 @@ public final class EngineIpcServer implements AutoCloseable {
 
     public void failStartup(Throwable cause) {
         startupFailure = Objects.requireNonNull(cause, "cause");
-        shutdownRequested.set(true);
-        channel.close();
-        ActiveConnection active = current.getAndSet(null);
-        if (active != null) {
-            active.connection().close();
-        }
+        stopAccepting();
     }
 
     public boolean isReady() {
@@ -145,12 +140,7 @@ public final class EngineIpcServer implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
-        shutdownRequested.set(true);
-        channel.close();
-        ActiveConnection active = current.getAndSet(null);
-        if (active != null) {
-            active.connection().close();
-        }
+        stopAccepting();
         janitor.shutdownNow();
         synchronized (this) {
             if (scheduler != null) {
@@ -185,21 +175,21 @@ public final class EngineIpcServer implements AutoCloseable {
 
     private boolean handle(ActiveConnection session, IpcMessage message) {
         IpcConnection connection = session.connection();
-        long sessionId = session.sessionId();
         FairTranscriptionScheduler active = scheduler;
+        TranscriptionJob job = TranscriptionJob.from(message);
+        if (job != null) {
+            accepted(active != null && active.submit(job, session.sessionId()));
+            return true;
+        }
         switch (message) {
             case IpcMessage.Ping ping -> reply(connection, new IpcMessage.Pong(ping.nonce()));
-            case IpcMessage.EngineStatusRequest request -> reply(connection, status());
-            case IpcMessage.AudioLiveChunk chunk -> accepted(active != null && active.submitLive(chunk, sessionId));
-            case IpcMessage.AudioFinal audio -> accepted(active != null && active.submitFinal(audio, sessionId));
-            case IpcMessage.VerifyRequest verify -> accepted(active != null && active.submitVerify(verify, sessionId));
-            case IpcMessage.AudioTagRequest tag -> accepted(active != null && active.submitTag(tag, sessionId));
+            case IpcMessage.EngineStatusRequest ignored -> reply(connection, status());
             case IpcMessage.DropUtterance drop -> {
                 if (active != null) {
                     active.dropUtterance(drop.playerId(), drop.utteranceId());
                 }
             }
-            case IpcMessage.Shutdown shutdown -> {
+            case IpcMessage.Shutdown ignored -> {
                 LOG.info("Supervisor requested shutdown");
                 shutdownRequested.set(true);
                 channel.close();
@@ -208,6 +198,15 @@ public final class EngineIpcServer implements AutoCloseable {
             default -> LOG.warn("Ignoring unexpected {} frame from the supervisor", message.type());
         }
         return true;
+    }
+
+    private void stopAccepting() {
+        shutdownRequested.set(true);
+        channel.close();
+        ActiveConnection active = current.getAndSet(null);
+        if (active != null) {
+            active.connection().close();
+        }
     }
 
     private void accepted(boolean queued) {
@@ -219,14 +218,7 @@ public final class EngineIpcServer implements AutoCloseable {
         }
     }
 
-    private void publish(long sessionId, IpcMessage.TranscriptResult result) {
-        ActiveConnection active = current.get();
-        if (active != null && active.sessionId() == sessionId) {
-            reply(active.connection(), result);
-        }
-    }
-
-    private void publishTag(long sessionId, IpcMessage.AudioTagResult result) {
+    private void publish(long sessionId, IpcMessage result) {
         ActiveConnection active = current.get();
         if (active != null && active.sessionId() == sessionId) {
             reply(active.connection(), result);

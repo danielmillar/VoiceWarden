@@ -65,6 +65,9 @@ public final class MysqlStorageProvider extends JdbcStorageProvider {
         if (!config.type().isRemote()) {
             throw new IllegalArgumentException("MysqlStorageProvider needs storage.type MYSQL or MARIADB, got " + config.type());
         }
+        if (config.database().isEmpty()) {
+            throw new IllegalArgumentException("storage.database must be set when storage.type is " + config.type());
+        }
         HikariDataSource opened;
         try {
             opened = new HikariDataSource(hikariConfig(config));

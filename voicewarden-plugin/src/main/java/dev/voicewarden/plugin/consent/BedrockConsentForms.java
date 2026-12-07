@@ -6,7 +6,7 @@ import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
-public interface BedrockConsentForms extends ConsentPrompt {
+public interface BedrockConsentForms {
 
     String FLOODGATE_PLUGIN = "floodgate";
 
@@ -22,6 +22,8 @@ public interface BedrockConsentForms extends ConsentPrompt {
     };
 
     boolean isBedrock(UUID playerId);
+
+    void open(Player player, ConsentManager manager);
 
     static BedrockConsentForms detect(MessageRenderer messages, TaskScheduler scheduler) {
         if (Bukkit.getPluginManager().isPluginEnabled(FLOODGATE_PLUGIN)) {

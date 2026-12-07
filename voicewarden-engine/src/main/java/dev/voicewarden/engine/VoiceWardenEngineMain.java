@@ -73,23 +73,19 @@ public final class VoiceWardenEngineMain {
             ModelDownloader models = new ModelDownloader(options.modelsDir(), options.autoDownload(), http);
             EngineProfile profile = options.profile();
             Path primaryDir = models.ensure(profile.primary());
-            Path verifierDir = null;
-            if (options.doubleCheck()) {
-                verifierDir = models.ensure(profile.verifier().orElseThrow());
-            }
+            Path verifierDir = options.doubleCheck() ? models.ensure(profile.verifier().orElseThrow()) : null;
             gate = speechGate(options.sileroVad(), models, dir -> SileroVadGate.open(dir, options.sileroVad()));
             tagger = audioTagger(options.audioTagging(), models,
                     dir -> SherpaAudioTagger.open(dir, options.audioTagging().model()));
             engine = SherpaOnnxSpeechEngine.create(profile, primaryDir, verifierDir, options.threads(),
                     new DoubleCheckEvaluator(), gate, tagger);
             server.attachEngine(engine);
-        } catch (ModelUnavailableException | ModelLayoutException e) {
-            LOG.error("VoiceWarden engine could not start: {}", e.getMessage());
-            gate.close();
-            tagger.close();
-            server.failStartup(e);
         } catch (Exception | LinkageError e) {
-            LOG.error("VoiceWarden engine could not start: {}", e.getMessage(), e);
+            if (e instanceof ModelUnavailableException || e instanceof ModelLayoutException) {
+                LOG.error("VoiceWarden engine could not start: {}", e.getMessage());
+            } else {
+                LOG.error("VoiceWarden engine could not start: {}", e.getMessage(), e);
+            }
             if (engine != null) {
                 engine.close();
             } else {
@@ -106,62 +102,40 @@ public final class VoiceWardenEngineMain {
 
     static SpeechGate speechGate(
             SileroVadSettings settings, ModelArtifact artifact, ModelDownloader models, Function<Path, SpeechGate> opener) {
-        if (!settings.enabled()) {
-            LOG.info("Silero VAD is turned off; every utterance goes to speech recognition");
-            return SpeechGate.OPEN;
-        }
-        Path dir;
-        try {
-            dir = models.ensure(artifact);
-        } catch (ModelUnavailableException e) {
-            LOG.warn("Silero VAD is unavailable, so every utterance goes to speech recognition. {}", e.getMessage());
-            return SpeechGate.OPEN;
-        } catch (IOException | RuntimeException e) {
-            LOG.warn("Silero VAD could not be installed, so every utterance goes to speech recognition: {}",
-                    e.getMessage());
-            return SpeechGate.OPEN;
-        }
-        try {
-            SpeechGate gate = opener.apply(dir);
-            LOG.info("Speech gate ready: {}", gate.describe());
-            return gate;
-        } catch (RuntimeException | LinkageError e) {
-            LOG.warn("Silero VAD in {} could not be loaded, so every utterance goes to speech recognition: {}", dir,
-                    e.toString());
-            return SpeechGate.OPEN;
-        }
+        return openOptional("Silero VAD", "every utterance goes to speech recognition", settings.enabled(),
+                artifact, models, opener, SpeechGate::describe, SpeechGate.OPEN);
     }
 
     static AudioTagger audioTagger(
             AudioTaggingSettings settings, ModelDownloader models, Function<Path, AudioTagger> opener) {
-        return audioTagger(settings, settings.model().artifact(), models, opener);
+        return openOptional("Audio tagging model", "music/sound-effect tagging is off", settings.enabled(),
+                settings.model().artifact(), models, opener, AudioTagger::describe, AudioTagger.NONE);
     }
 
-    static AudioTagger audioTagger(
-            AudioTaggingSettings settings, ModelArtifact artifact, ModelDownloader models, Function<Path, AudioTagger> opener) {
-        if (!settings.enabled()) {
-            LOG.info("Audio tagging is turned off; music and sound-effect detection via CED is disabled");
-            return AudioTagger.NONE;
+    private static <T> T openOptional(
+            String label, String fallbackEffect, boolean enabled, ModelArtifact artifact,
+            ModelDownloader models, Function<Path, T> opener, Function<T, String> describe, T fallback) {
+        if (!enabled) {
+            LOG.info("{} is turned off; {}", label, fallbackEffect);
+            return fallback;
         }
         Path dir;
         try {
             dir = models.ensure(artifact);
         } catch (ModelUnavailableException e) {
-            LOG.warn("Audio tagging model is unavailable, so music/sound-effect tagging is off. {}", e.getMessage());
-            return AudioTagger.NONE;
+            LOG.warn("{} is unavailable, so {}. {}", label, fallbackEffect, e.getMessage());
+            return fallback;
         } catch (IOException | RuntimeException e) {
-            LOG.warn("Audio tagging model could not be installed, so music/sound-effect tagging is off: {}",
-                    e.getMessage());
-            return AudioTagger.NONE;
+            LOG.warn("{} could not be installed, so {}: {}", label, fallbackEffect, e.getMessage());
+            return fallback;
         }
         try {
-            AudioTagger tagger = opener.apply(dir);
-            LOG.info("Audio tagger ready: {}", tagger.describe());
-            return tagger;
+            T opened = opener.apply(dir);
+            LOG.info("{} ready: {}", label, describe.apply(opened));
+            return opened;
         } catch (RuntimeException | LinkageError e) {
-            LOG.warn("Audio tagging model in {} could not be loaded, so music/sound-effect tagging is off: {}", dir,
-                    e.toString());
-            return AudioTagger.NONE;
+            LOG.warn("{} in {} could not be loaded, so {}: {}", label, dir, fallbackEffect, e.toString());
+            return fallback;
         }
     }
 }

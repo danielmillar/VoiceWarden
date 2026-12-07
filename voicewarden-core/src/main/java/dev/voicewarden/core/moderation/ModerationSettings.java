@@ -13,41 +13,12 @@ import java.util.Optional;
 public record ModerationSettings(
         int flagThreshold,
         Duration window,
-        Map<FlagSeverity, List<VoiceAction>> escalation,
+        boolean networkStrikes,
         Map<FlagSeverity, List<EscalationStep>> escalationSteps,
+        String appealUrl,
         boolean requireConfirmation,
         boolean autoWarnBuiltin,
         boolean autoMuteBuiltin) {
-
-    public ModerationSettings(
-            int flagThreshold,
-            Duration window,
-            Map<FlagSeverity, List<VoiceAction>> escalation,
-            boolean requireConfirmation,
-            boolean autoWarnBuiltin,
-            boolean autoMuteBuiltin) {
-        this(flagThreshold, window, escalation, toSteps(escalation), requireConfirmation, autoWarnBuiltin, autoMuteBuiltin);
-    }
-
-    public ModerationSettings(
-            int flagThreshold,
-            Duration window,
-            Map<FlagSeverity, List<VoiceAction>> escalation,
-            boolean requireConfirmation,
-            boolean autoMuteBuiltin) {
-        this(flagThreshold, window, escalation, toSteps(escalation), requireConfirmation, true, autoMuteBuiltin);
-    }
-
-    public static ModerationSettings withSteps(
-            int flagThreshold,
-            Duration window,
-            Map<FlagSeverity, List<EscalationStep>> escalationSteps,
-            boolean requireConfirmation,
-            boolean autoWarnBuiltin,
-            boolean autoMuteBuiltin) {
-        return new ModerationSettings(flagThreshold, window, toActions(escalationSteps), escalationSteps,
-                requireConfirmation, autoWarnBuiltin, autoMuteBuiltin);
-    }
 
     public ModerationSettings {
         flagThreshold = Math.max(1, flagThreshold);
@@ -56,16 +27,17 @@ public record ModerationSettings(
             throw new IllegalArgumentException("window must be positive");
         }
         EnumMap<FlagSeverity, List<EscalationStep>> stepCopy = new EnumMap<>(FlagSeverity.class);
-        EnumMap<FlagSeverity, List<VoiceAction>> actionCopy = new EnumMap<>(FlagSeverity.class);
         for (FlagSeverity severity : FlagSeverity.values()) {
-            List<EscalationStep> steps = escalationSteps != null
-                    ? List.copyOf(escalationSteps.getOrDefault(severity, List.of()))
-                    : EscalationStep.fromActions(escalation.getOrDefault(severity, List.of()));
-            stepCopy.put(severity, steps);
-            actionCopy.put(severity, steps.stream().map(EscalationStep::action).toList());
+            stepCopy.put(severity, List.copyOf(escalationSteps.getOrDefault(severity, List.of())));
         }
         escalationSteps = Collections.unmodifiableMap(stepCopy);
-        escalation = Collections.unmodifiableMap(actionCopy);
+        appealUrl = appealUrl == null ? "" : appealUrl;
+    }
+
+    public static Map<FlagSeverity, List<EscalationStep>> stepsFromActions(Map<FlagSeverity, List<VoiceAction>> actions) {
+        EnumMap<FlagSeverity, List<EscalationStep>> out = new EnumMap<>(FlagSeverity.class);
+        actions.forEach((severity, list) -> out.put(severity, EscalationStep.fromActions(list)));
+        return out;
     }
 
     public Optional<EscalationStep> stepFor(FlagSeverity severity, int strikes) {
@@ -73,8 +45,7 @@ public record ModerationSettings(
         if (ladder.isEmpty()) {
             return Optional.empty();
         }
-        int step = Math.min(Math.max(0, strikes) / flagThreshold, ladder.size() - 1);
-        return Optional.of(ladder.get(step));
+        return Optional.of(ladder.get(Math.min(Math.max(0, strikes) / flagThreshold, ladder.size() - 1)));
     }
 
     public Optional<VoiceAction> actionFor(FlagSeverity severity, int strikes) {
@@ -84,21 +55,5 @@ public record ModerationSettings(
     public boolean isReportOnly(FlagSeverity severity) {
         List<EscalationStep> ladder = escalationSteps.get(severity);
         return !ladder.isEmpty() && ladder.stream().allMatch(step -> step.action() == VoiceAction.REPORT && !step.isCommand());
-    }
-
-    private static Map<FlagSeverity, List<EscalationStep>> toSteps(Map<FlagSeverity, List<VoiceAction>> actions) {
-        EnumMap<FlagSeverity, List<EscalationStep>> out = new EnumMap<>(FlagSeverity.class);
-        if (actions != null) {
-            actions.forEach((severity, list) -> out.put(severity, EscalationStep.fromActions(list)));
-        }
-        return out;
-    }
-
-    private static Map<FlagSeverity, List<VoiceAction>> toActions(Map<FlagSeverity, List<EscalationStep>> steps) {
-        EnumMap<FlagSeverity, List<VoiceAction>> out = new EnumMap<>(FlagSeverity.class);
-        if (steps != null) {
-            steps.forEach((severity, list) -> out.put(severity, list.stream().map(EscalationStep::action).toList()));
-        }
-        return out;
     }
 }

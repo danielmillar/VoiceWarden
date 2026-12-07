@@ -73,7 +73,9 @@ class PlayerAudioSessionTest {
 
     @Test
     void liveDetectionDisabledEmitsOnlyFinal() {
-        PlayerAudioSession session = session(AudioConfig.builder().liveDetection(false).build());
+        PlayerAudioSession session = session(TestSignals.audioConfig(
+                AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, AudioConfig.DEFAULT_MAX_UTTERANCE_SECONDS, false,
+                AudioConfig.DEFAULT_WORKER_THREADS, AudioConfig.DEFAULT_WORKER_QUEUE_CAPACITY, AudioConfig.DEFAULT_FRAME_POOL_CAPACITY));
         feed(session, speech(1000));
         feed(session, silence(600));
         assertEquals(0, sink.chunks.size());
@@ -111,7 +113,9 @@ class PlayerAudioSessionTest {
 
     @Test
     void capsUtteranceAtMaxSecondsAndStartsAFreshOne() {
-        PlayerAudioSession session = session(AudioConfig.builder().maxUtteranceSeconds(5).build());
+        PlayerAudioSession session = session(TestSignals.audioConfig(
+                AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, 5, true,
+                AudioConfig.DEFAULT_WORKER_THREADS, AudioConfig.DEFAULT_WORKER_QUEUE_CAPACITY, AudioConfig.DEFAULT_FRAME_POOL_CAPACITY));
         feed(session, silence(300));
         feed(session, speech(12_000));
         feed(session, silence(600));
@@ -128,7 +132,9 @@ class PlayerAudioSessionTest {
 
     @Test
     void droppedUtteranceStopsEmittingUntilSilenceEvenAcrossTheCap() {
-        PlayerAudioSession session = session(AudioConfig.builder().maxUtteranceSeconds(5).build());
+        PlayerAudioSession session = session(TestSignals.audioConfig(
+                AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, 5, true,
+                AudioConfig.DEFAULT_WORKER_THREADS, AudioConfig.DEFAULT_WORKER_QUEUE_CAPACITY, AudioConfig.DEFAULT_FRAME_POOL_CAPACITY));
         feed(session, speech(400));
         long dropped = sink.chunks.get(0).utteranceId();
         int chunksBeforeDrop = sink.chunks.size();
@@ -207,7 +213,9 @@ class PlayerAudioSessionTest {
     void configUpdateFinalizesAndAppliesNewSettings() {
         PlayerAudioSession session = session(AudioConfig.defaults());
         feed(session, speech(800));
-        session.updateConfig(AudioConfig.builder().liveDetection(false).build());
+        session.updateConfig(TestSignals.audioConfig(
+                AudioConfig.DEFAULT_SILENCE_THRESHOLD_MS, AudioConfig.DEFAULT_MAX_UTTERANCE_SECONDS, false,
+                AudioConfig.DEFAULT_WORKER_THREADS, AudioConfig.DEFAULT_WORKER_QUEUE_CAPACITY, AudioConfig.DEFAULT_FRAME_POOL_CAPACITY));
         assertEquals(1, sink.finals.size());
         int chunks = sink.chunks.size();
         feed(session, speech(800));

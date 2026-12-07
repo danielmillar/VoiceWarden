@@ -10,7 +10,6 @@ import dev.voicewarden.core.config.MutesConfig;
 import java.util.List;
 import java.util.UUID;
 import java.util.logging.Logger;
-import org.bukkit.Server;
 import org.junit.jupiter.api.Test;
 import su.plo.slib.api.entity.player.McPlayer;
 import su.plo.slib.api.server.entity.player.McServerPlayer;
@@ -36,7 +35,7 @@ class PlasmoVoiceAdapterTest {
 
     private PlasmoVoiceAdapter activeAdapter() {
         MutesConfig.Block block = new MutesConfig.Block(false, false, MutesConfig.GroupBlock.NONE, List.of(), false);
-        PlasmoVoiceAdapter adapter = new PlasmoVoiceAdapter(mock(Server.class),
+        PlasmoVoiceAdapter adapter = new PlasmoVoiceAdapter(
                 new VoicePacketPolicy(gate, new VoicePacketPolicy.Settings(block, true)), sink, Logger.getLogger("test"), addons);
         adapter.register();
         return adapter;

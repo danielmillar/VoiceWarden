@@ -31,13 +31,6 @@ public sealed interface IpcEndpoint permits IpcEndpoint.Unix, IpcEndpoint.Tcp {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).startsWith("windows");
     }
 
-    static IpcEndpoint platformDefault(Path runtimeDir) {
-        if (isWindows()) {
-            return Tcp.ephemeral();
-        }
-        return new Unix(runtimeDir.resolve("engine.sock"));
-    }
-
     static IpcEndpoint fromEngineArgs(String[] args) {
         for (int i = 0; i < args.length - 1; i++) {
             if (ARG_SOCKET.equals(args[i])) {

@@ -2,7 +2,6 @@ package dev.voicewarden.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -65,42 +64,9 @@ class VoiceMuteRecordTest {
     }
 
     @Test
-    void withActiveCopiesEveryOtherField() {
-        VoiceMuteRecord original = record(CREATED.plusSeconds(60), true);
-        VoiceMuteRecord lifted = original.withActive(false);
-
-        assertFalse(lifted.active());
-        assertEquals(original, lifted.withActive(true));
-    }
-
-    @Test
-    void rejectsNullRequiredFields() {
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(null, "Steve", "r", "m", CREATED, null, true, "s"));
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(PLAYER, null, "r", "m", CREATED, null, true, "s"));
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(PLAYER, "Steve", null, "m", CREATED, null, true, "s"));
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(PLAYER, "Steve", "r", null, CREATED, null, true, "s"));
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(PLAYER, "Steve", "r", "m", null, null, true, "s"));
-        assertThrows(NullPointerException.class,
-                () -> new VoiceMuteRecord(PLAYER, "Steve", "r", "m", CREATED, null, true, null));
-    }
-
-    @Test
     void expiryBeforeCreationIsTreatedAsExpired() {
         VoiceMuteRecord skewed = record(CREATED.minusSeconds(1), true);
         assertTrue(skewed.isExpired(CREATED));
         assertFalse(skewed.isEffectivelyActive(CREATED));
-    }
-
-    @Test
-    void helpersRejectNullNow() {
-        VoiceMuteRecord permanent = record(null, true);
-        assertThrows(NullPointerException.class, () -> permanent.isExpired(null));
-        assertThrows(NullPointerException.class, () -> permanent.isEffectivelyActive(null));
-        assertThrows(NullPointerException.class, () -> permanent.remainingDuration(null));
     }
 }

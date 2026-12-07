@@ -60,7 +60,7 @@ class AhoCorasickMatcherTest {
 
     @Test
     void partialModeFindsEmbeddedWordsAndAllowlistSuppressesScunthorpe() {
-        AhoCorasickMatcher m = matcher(WordlistConfig.builder().partialMatch(true).build());
+        AhoCorasickMatcher m = matcher(new WordlistConfig(List.of(), true, false, List.of(), List.of(), List.of(), List.of()));
         assertEquals(List.of("ass"), words(m.match("badass")));
         assertFalse(m.match("first class").hasMatches());
         assertFalse(m.match("Scunthorpe United").hasMatches());
@@ -154,7 +154,7 @@ class AhoCorasickMatcherTest {
                 shit
                 [EN-MODERATE]
                 bullshit
-                """, WordlistConfig.builder().partialMatch(true).build());
+                """, new WordlistConfig(List.of(), true, false, List.of(), List.of(), List.of(), List.of()));
         WordlistMatchResult overlapping = partial.match("bullshit");
         assertEquals(List.of("bullshit", "shit"), words(overlapping));
         assertEquals(FlagSeverity.MODERATE, overlapping.highestSeverity());
@@ -169,7 +169,7 @@ class AhoCorasickMatcherTest {
                 [EN-PROFANITY]
                 Damn
                 shit
-                """, WordlistConfig.builder().caseSensitive(true).build());
+                """, new WordlistConfig(List.of(), false, true, List.of(), List.of(), List.of(), List.of()));
         assertFalse(sensitive.match("damn SHIT").hasMatches());
         assertEquals(List.of("Damn", "shit"), words(sensitive.match("Damn shit")));
         assertTrue(sensitive.caseSensitive());
@@ -277,11 +277,8 @@ class AhoCorasickMatcherTest {
 
     @Test
     void configOverridesAreMatchedAndAllowWordsOverrideFileEntries() {
-        WordlistConfig config = WordlistConfig.builder()
-                .extraProfanityWords(List.of("noob"))
-                .extraMuteWords(List.of("dox you"))
-                .extraAllowWords(List.of("damn it"))
-                .build();
+        WordlistConfig config = new WordlistConfig(
+                List.of(), false, false, List.of("noob"), List.of(), List.of("dox you"), List.of("damn it"));
         AhoCorasickMatcher m = matcher(config);
         WordlistMatchResult result = m.match("noob, i will dox you. damn it. damn");
         assertEquals(List.of("noob", "dox you", "damn"), words(result));
@@ -298,7 +295,7 @@ class AhoCorasickMatcherTest {
                 [ES-PROFANITY]
                 mierda
                 """;
-        WordlistConfig english = WordlistConfig.builder().enabledLanguages("en").build();
+        WordlistConfig english = new WordlistConfig(List.of("en"), false, false, List.of(), List.of(), List.of(), List.of());
         AhoCorasickMatcher m = matcher(list, english);
         assertEquals(List.of("damn"), words(m.match("damn mierda")));
     }

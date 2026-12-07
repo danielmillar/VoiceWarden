@@ -31,11 +31,10 @@ public record ModelArtifact(
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(modelType, "modelType");
         Objects.requireNonNull(packaging, "packaging");
-        if (id.isBlank() || id.contains("/") || id.contains("\\") || id.startsWith(".")) {
+        if (!isPlainName(id)) {
             throw new IllegalArgumentException("Model id must be a plain directory name, got '" + id + "'");
         }
-        if (archiveFileName.isBlank() || archiveFileName.startsWith(".") || archiveFileName.contains("/")
-                || archiveFileName.contains("\\")) {
+        if (!isPlainName(archiveFileName)) {
             throw new IllegalArgumentException("Archive file name must be a plain file name, got '" + archiveFileName + "'");
         }
         if (expectedSha256 != null) {
@@ -65,6 +64,10 @@ public record ModelArtifact(
 
     public Optional<String> pinnedSha256() {
         return Optional.ofNullable(expectedSha256);
+    }
+
+    static boolean isPlainName(String name) {
+        return !name.isBlank() && !name.startsWith(".") && !name.contains("/") && !name.contains("\\");
     }
 
     public Path directoryIn(Path modelsDir) {

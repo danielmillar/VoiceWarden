@@ -46,7 +46,9 @@ class ModerationEngineTest {
 
     private ModerationEngine engine(
             Map<FlagSeverity, List<VoiceAction>> escalation, boolean requireConfirmation, boolean autoMuteBuiltin, CustomCommandSettings commands) {
-        ModerationSettings settings = new ModerationSettings(3, Duration.ofMinutes(10), escalation, requireConfirmation, autoMuteBuiltin);
+        ModerationSettings settings = new ModerationSettings(
+                3, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(escalation), "",
+                requireConfirmation, true, autoMuteBuiltin);
         return ModerationEngine.create(settings, PLAN_LADDER, commands, persistence);
     }
 
@@ -373,28 +375,9 @@ class ModerationEngineTest {
     }
 
     @Test
-    void defaultThresholdAutoWarnsAndAutoMutesAcrossEveryTier() {
-        ModerationSettings settings = new ModerationSettings(2, Duration.ofMinutes(10), PLAN_ESCALATION, true, true, true);
-        ModerationEngine mildEngine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), new InMemoryStrikePersistence());
-        assertEquals(VoiceAction.REPORT, mildEngine.evaluate(confirmed("m1", DetectionPhase.FINAL, mild("damn")), NOW).action().orElseThrow());
-        ModerationDecision m2 = mildEngine.evaluate(confirmed("m2", DetectionPhase.FINAL, mild("damn")), NOW);
-        assertEquals(VoiceAction.WARN, m2.action().orElseThrow());
-        assertTrue(m2.warn());
-        assertEquals(VoiceAction.WARN, mildEngine.evaluate(confirmed("m3", DetectionPhase.FINAL, mild("damn")), NOW).action().orElseThrow());
-        ModerationDecision m4 = mildEngine.evaluate(confirmed("m4", DetectionPhase.FINAL, mild("damn")), NOW);
-        assertEquals(VoiceAction.MUTE, m4.action().orElseThrow());
-        assertTrue(m4.mute());
-        assertEquals(Optional.of(Duration.ofMinutes(5)), m4.muteDuration());
-
-        ModerationEngine modEngine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), new InMemoryStrikePersistence());
-        ModerationDecision mod1 = modEngine.evaluate(confirmed("o1", DetectionPhase.FINAL, moderate("cunt")), NOW);
-        assertEquals(VoiceAction.WARN, mod1.action().orElseThrow());
-        assertTrue(mod1.warn());
-        ModerationDecision mod2 = modEngine.evaluate(confirmed("o2", DetectionPhase.FINAL, moderate("cunt")), NOW);
-        assertEquals(VoiceAction.MUTE, mod2.action().orElseThrow());
-        assertTrue(mod2.mute());
-
-        ModerationSettings warnOff = new ModerationSettings(2, Duration.ofMinutes(10), PLAN_ESCALATION, true, false, true);
+    void autoWarnToggleWithholdsBuiltInWarning() {
+        ModerationSettings warnOff = new ModerationSettings(
+                2, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(PLAN_ESCALATION), "", true, false, true);
         ModerationEngine quietWarn = ModerationEngine.create(warnOff, PLAN_LADDER, CustomCommandSettings.none(), new InMemoryStrikePersistence());
         ModerationDecision suppressed = quietWarn.evaluate(confirmed("q1", DetectionPhase.FINAL, moderate("cunt")), NOW);
         assertEquals(VoiceAction.WARN, suppressed.action().orElseThrow());
@@ -407,7 +390,8 @@ class ModerationEngineTest {
                 FlagSeverity.MILD, List.of(VoiceAction.REPORT),
                 FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
                 FlagSeverity.SEVERE, List.of(VoiceAction.MUTE));
-        ModerationSettings settings = new ModerationSettings(2, Duration.ofMinutes(10), reportOnlyMild, true, true, true);
+        ModerationSettings settings = new ModerationSettings(
+                2, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(reportOnlyMild), "", true, true, true);
         ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
 
         for (int i = 0; i < 6; i++) {
@@ -441,7 +425,8 @@ class ModerationEngineTest {
                 FlagSeverity.MILD, List.of(VoiceAction.REPORT),
                 FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
                 FlagSeverity.SEVERE, List.of(VoiceAction.MUTE));
-        ModerationSettings settings = new ModerationSettings(2, Duration.ofMinutes(10), reportOnlyMild, true, true, true);
+        ModerationSettings settings = new ModerationSettings(
+                2, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(reportOnlyMild), "", true, true, true);
         ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
 
         ModerationDecision live = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, mild("damn")), NOW);
@@ -478,10 +463,10 @@ class ModerationEngineTest {
                 Duration.ofMinutes(60),
                 Map.of(ViolationCategory.SEVERE, severeOverride));
         ModerationEngine engine = ModerationEngine.create(
-                new ModerationSettings(2, Duration.ofMinutes(10), Map.of(
+                new ModerationSettings(2, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(Map.of(
                         FlagSeverity.MILD, List.of(VoiceAction.REPORT),
                         FlagSeverity.MODERATE, List.of(VoiceAction.WARN, VoiceAction.MUTE),
-                        FlagSeverity.SEVERE, List.of(VoiceAction.MUTE)), true, true, true),
+                        FlagSeverity.SEVERE, List.of(VoiceAction.MUTE))), "", true, true, true),
                 settings, CustomCommandSettings.none(), persistence);
 
         persistence.recordMute(PLAYER, NOW.minus(Duration.ofHours(2)), ViolationCategory.SOUNDBOARD_SPAM.configKey());
@@ -495,14 +480,15 @@ class ModerationEngineTest {
 
     @Test
     void inlineMuteDurationAndCommandEscalationStepsAreHonoured() {
-        ModerationSettings settings = ModerationSettings.withSteps(
+        ModerationSettings settings = new ModerationSettings(
                 2,
                 Duration.ofMinutes(10),
+                true,
                 Map.of(
                         FlagSeverity.MILD, List.of(EscalationStep.command("kick {player} {category}")),
                         FlagSeverity.MODERATE, List.of(EscalationStep.muteFor(Duration.ofMinutes(12)), EscalationStep.muteFor(null)),
                         FlagSeverity.SEVERE, List.of(EscalationStep.mute())),
-                true, true, true);
+                "", true, true, true);
         ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
 
         ModerationDecision timed = engine.evaluate(confirmed("m1", DetectionPhase.FINAL, moderate("cunt")), NOW);

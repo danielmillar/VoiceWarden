@@ -3,20 +3,10 @@ package dev.voicewarden.plugin.pipeline;
 import dev.voicewarden.core.audio.MusicSpamConfig;
 import dev.voicewarden.core.config.EngineConfig;
 import dev.voicewarden.core.config.SileroVadConfig;
-import dev.voicewarden.core.config.VoiceReportConfig;
 import dev.voicewarden.core.config.VoiceWardenConfig;
-import dev.voicewarden.core.discord.DiscordWebhookConfig;
-import dev.voicewarden.core.discord.IncludeTranscriptMode;
-import dev.voicewarden.core.discord.WebhookTarget;
 import dev.voicewarden.core.ipc.EngineLaunchTarget;
 import dev.voicewarden.core.ipc.EngineProcessConfig;
 import dev.voicewarden.core.ipc.IpcEndpoint;
-import dev.voicewarden.core.moderation.ModerationEngine;
-import dev.voicewarden.core.moderation.StrikePersistence;
-import dev.voicewarden.core.storage.StorageConfig;
-import dev.voicewarden.core.storage.StorageType;
-import dev.voicewarden.core.wordlist.WordlistConfig;
-import dev.voicewarden.plugin.voice.VoicePacketPolicy;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -41,115 +31,28 @@ public final class ConfigBridges {
     public static final String ARG_VAD_MIN_SILENCE_MS = "--vad-min-silence-ms";
     public static final String ARG_NO_AUDIO_TAGGING = "--no-audio-tagging";
     public static final String ARG_AUDIO_TAGGING_MODEL = "--audio-tagging-model";
-    public static final String REPORT_WEBHOOK_TITLE = "Voice report";
     public static final int SOCKET_HASH_CHARS = 12;
 
     private ConfigBridges() {
     }
 
-    public static StorageConfig storage(VoiceWardenConfig config, Path dataFolder) {
-        dev.voicewarden.core.config.StorageConfig source = config.storage();
-        return StorageConfig.builder(StorageType.valueOf(source.type().name()), dataFolder.resolve(DATA_DIRECTORY))
-                .host(source.host())
-                .port(source.port())
-                .database(source.database())
-                .username(source.username())
-                .password(source.password())
-                .jdbcParams(source.jdbcParams())
-                .maxPoolSize(source.maxPoolSize())
-                .queryTimeoutMs(source.queryTimeoutMs())
-                .serverId(config.serverId())
-                .networkStrikes(config.moderation().networkStrikes())
-                .build();
-    }
-
-    public static DiscordWebhookConfig discord(VoiceWardenConfig config, String serverName) {
-        dev.voicewarden.core.config.DiscordWebhookConfig flag = config.discord();
-        return new DiscordWebhookConfig(
-                target(flag),
-                target(config.discordMute()),
-                reportTarget(config.voiceReport(), flag),
-                flag.timeoutSeconds(),
-                flag.maxRetries(),
-                DiscordWebhookConfig.DEFAULT_RETRY_BASE_DELAY_MS,
-                serverName,
-                config.serverId());
-    }
-
-    public static WebhookTarget target(dev.voicewarden.core.config.DiscordWebhookConfig source) {
-        return new WebhookTarget(
-                source.enabled(),
-                source.webhookUrl(),
-                source.username(),
-                source.avatarUrl(),
-                source.color(),
-                source.title(),
-                source.footer(),
-                source.rolePings(),
-                IncludeTranscriptMode.valueOf(source.includeTranscript().name()),
-                source.includeServerInfo(),
-                source.includeAudio());
-    }
-
-    public static WebhookTarget reportTarget(VoiceReportConfig report, dev.voicewarden.core.config.DiscordWebhookConfig style) {
-        String url = report.webhookUrl().trim();
-        return new WebhookTarget(
-                report.enabled() && !url.isEmpty(),
-                url,
-                style.username(),
-                style.avatarUrl(),
-                style.color(),
-                REPORT_WEBHOOK_TITLE,
-                style.footer(),
-                style.rolePings(),
-                IncludeTranscriptMode.BOTH,
-                style.includeServerInfo(),
-                report.includeAudio());
-    }
-
-    public static WordlistConfig wordlist(VoiceWardenConfig config) {
-        dev.voicewarden.core.config.WordlistConfig source = config.wordlist();
-        return WordlistConfig.builder()
-                .enabledLanguages(source.languages())
-                .partialMatch(source.partialMatch())
-                .caseSensitive(source.caseSensitive())
-                .extraProfanityWords(source.profanityWords())
-                .extraMuteWords(source.muteList())
-                .extraAllowWords(source.allowWords())
-                .build();
-    }
-
-    public static VoicePacketPolicy.Settings packetSettings(VoiceWardenConfig config) {
-        return new VoicePacketPolicy.Settings(config.mutes().block(), config.monitorGroups());
-    }
-
-    public static ModerationEngine moderation(VoiceWardenConfig config, StrikePersistence persistence) {
-        return ModerationEngine.create(config.moderationSettings(), config.muteLadder(), config.commands(), persistence);
-    }
-
-    public static boolean engineRestartNeeded(EngineConfig previous, EngineConfig next) {
-        return previous.profile() != next.profile()
-                || previous.threads() != next.threads()
-                || previous.maxMemoryMb() != next.maxMemoryMb()
-                || !previous.modelsDir().equals(next.modelsDir())
-                || previous.autoDownload() != next.autoDownload()
-                || previous.nicePriority() != next.nicePriority()
-                || previous.doubleCheckActive() != next.doubleCheckActive()
-                || !previous.sileroVad().equals(next.sileroVad());
-    }
-
     public static boolean engineRestartNeeded(VoiceWardenConfig previous, VoiceWardenConfig next) {
-        if (engineRestartNeeded(previous.engine(), next.engine())) {
+        EngineConfig prevEngine = previous.engine();
+        EngineConfig nextEngine = next.engine();
+        if (prevEngine.profile() != nextEngine.profile()
+                || prevEngine.threads() != nextEngine.threads()
+                || prevEngine.maxMemoryMb() != nextEngine.maxMemoryMb()
+                || !prevEngine.modelsDir().equals(nextEngine.modelsDir())
+                || prevEngine.autoDownload() != nextEngine.autoDownload()
+                || prevEngine.nicePriority() != nextEngine.nicePriority()
+                || prevEngine.doubleCheckActive() != nextEngine.doubleCheckActive()
+                || !prevEngine.sileroVad().equals(nextEngine.sileroVad())) {
             return true;
         }
         MusicSpamConfig prevMusic = previous.audio().musicSpam();
         MusicSpamConfig nextMusic = next.audio().musicSpam();
         return prevMusic.taggingRequired() != nextMusic.taggingRequired()
                 || (nextMusic.taggingRequired() && prevMusic.model() != nextMusic.model());
-    }
-
-    public static List<String> engineArgs(EngineConfig engine) {
-        return engineArgs(engine, null);
     }
 
     public static List<String> engineArgs(EngineConfig engine, MusicSpamConfig musicSpam) {
@@ -164,19 +67,16 @@ public final class ConfigBridges {
         if (!vad.enabled()) {
             args.add(ARG_NO_SILERO_VAD);
         } else {
-            args.add(ARG_VAD_THRESHOLD);
-            args.add(BigDecimal.valueOf(vad.threshold()).stripTrailingZeros().toPlainString());
-            args.add(ARG_VAD_MIN_SPEECH_MS);
-            args.add(Integer.toString(vad.minSpeechDurationMs()));
-            args.add(ARG_VAD_MIN_SILENCE_MS);
-            args.add(Integer.toString(vad.minSilenceDurationMs()));
+            args.addAll(List.of(
+                    ARG_VAD_THRESHOLD, BigDecimal.valueOf(vad.threshold()).stripTrailingZeros().toPlainString(),
+                    ARG_VAD_MIN_SPEECH_MS, Integer.toString(vad.minSpeechDurationMs()),
+                    ARG_VAD_MIN_SILENCE_MS, Integer.toString(vad.minSilenceDurationMs())));
         }
         if (musicSpam != null) {
             if (!musicSpam.taggingRequired()) {
                 args.add(ARG_NO_AUDIO_TAGGING);
             } else {
-                args.add(ARG_AUDIO_TAGGING_MODEL);
-                args.add(musicSpam.model().name());
+                args.addAll(List.of(ARG_AUDIO_TAGGING_MODEL, musicSpam.model().name()));
             }
         }
         return List.copyOf(args);
@@ -189,21 +89,23 @@ public final class ConfigBridges {
 
     public static EngineProcessConfig engineProcess(VoiceWardenConfig config, Path dataFolder, Path engineJar, IpcEndpoint endpoint) {
         EngineConfig engine = config.engine();
-        EngineProcessConfig.Builder builder = EngineProcessConfig.builder(new EngineLaunchTarget.Jar(engineJar), endpoint)
-                .profile(engine.profile().name())
-                .modelsDir(modelsDirectory(engine, dataFolder))
-                .threads(Math.max(1, engine.threads()))
-                .extraEngineArgs(engineArgs(engine, config.audio().musicSpam()))
-                .workingDirectory(dataFolder.resolve(ENGINE_DIRECTORY))
-                .lowerPriority(engine.nicePriority() > 0)
-                .niceLevel(Math.max(0, Math.min(19, engine.nicePriority())));
-        List<String> jvmArgs = new ArrayList<>();
-        jvmArgs.add("--enable-native-access=ALL-UNNAMED");
-        if (engine.maxMemoryMb() > 0) {
-            jvmArgs.add("-Xmx" + engine.maxMemoryMb() + "m");
-        }
-        builder.jvmArgs(List.copyOf(jvmArgs));
-        return builder.build();
+        List<String> jvmArgs = engine.maxMemoryMb() > 0
+                ? List.of("--enable-native-access=ALL-UNNAMED", "-Xmx" + engine.maxMemoryMb() + "m")
+                : List.of("--enable-native-access=ALL-UNNAMED");
+        return new EngineProcessConfig(
+                EngineProcessConfig.currentJavaExecutable(),
+                new EngineLaunchTarget.Jar(engineJar),
+                jvmArgs,
+                endpoint,
+                engine.profile().name(),
+                modelsDirectory(engine, dataFolder),
+                Math.max(1, engine.threads()),
+                engineArgs(engine, config.audio().musicSpam()),
+                dataFolder.resolve(ENGINE_DIRECTORY),
+                engine.nicePriority() > 0,
+                Math.clamp(engine.nicePriority(), 0, 19),
+                null,
+                EngineProcessConfig.Supervision.DEFAULTS);
     }
 
     public static IpcEndpoint engineEndpoint(Path dataFolder) {
@@ -215,7 +117,7 @@ public final class ConfigBridges {
             return IpcEndpoint.Tcp.ephemeral();
         }
         Path preferred = dataFolder.resolve(ENGINE_DIRECTORY).resolve(SOCKET_FILE).toAbsolutePath().normalize();
-        if (utf8Length(preferred) <= IpcEndpoint.Unix.MAX_PATH_BYTES) {
+        if (preferred.toString().getBytes(StandardCharsets.UTF_8).length <= IpcEndpoint.Unix.MAX_PATH_BYTES) {
             return new IpcEndpoint.Unix(preferred);
         }
         return new IpcEndpoint.Unix(tempDirectory.resolve("vw-" + shortStableHash(dataFolder) + ".sock"));
@@ -230,9 +132,5 @@ public final class ConfigBridges {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 is required by every Java runtime", e);
         }
-    }
-
-    private static int utf8Length(Path path) {
-        return path.toString().getBytes(StandardCharsets.UTF_8).length;
     }
 }

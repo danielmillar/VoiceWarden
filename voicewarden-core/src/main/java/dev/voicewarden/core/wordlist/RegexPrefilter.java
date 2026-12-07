@@ -28,7 +28,7 @@ final class RegexPrefilter {
     }
 
     static RegexPrefilter analyze(String pattern) {
-        if (pattern == null || pattern.isEmpty() || pattern.contains("\\Q") || hasTopLevelAlternation(pattern)) {
+        if (pattern == null || pattern.isEmpty() || pattern.contains("\\Q") || splitTopLevelAlternation(pattern).size() > 1) {
             return ALWAYS;
         }
         boolean digit = false;
@@ -64,7 +64,8 @@ final class RegexPrefilter {
                 if (!optional && !lookaround) {
                     String inner = stripGroupHeader(pattern.substring(i + 1, close));
                     if (inner != null) {
-                        if (!hasTopLevelAlternation(inner)) {
+                        List<String> branches = splitTopLevelAlternation(inner);
+                        if (branches.size() == 1) {
                             RegexPrefilter nested = analyze(inner);
                             digit |= nested.requireDigit;
                             dot |= nested.requireDot;
@@ -72,7 +73,6 @@ final class RegexPrefilter {
                             literals.addAll(nested.requiredSubstrings);
                             anyGroups.addAll(nested.anyOfGroups);
                         } else {
-                            List<String> branches = splitTopLevelAlternation(inner);
                             List<String> anchors = extractBranchAnchors(branches);
                             if (anchors != null && !anchors.isEmpty()) {
                                 anyGroups.add(anchors);
@@ -186,10 +186,6 @@ final class RegexPrefilter {
         return true;
     }
 
-    boolean isTrivial() {
-        return !requireDigit && !requireDot && !requireAt && requiredSubstrings.isEmpty() && anyOfGroups.isEmpty();
-    }
-
     private static List<String> extractBranchAnchors(List<String> branches) {
         List<String> anchors = new ArrayList<>(branches.size());
         for (String branch : branches) {
@@ -219,35 +215,7 @@ final class RegexPrefilter {
         if (!inside.startsWith("?")) {
             return inside;
         }
-        if (inside.startsWith("?:")) {
-            return inside.substring(2);
-        }
-        return null;
-    }
-
-    private static boolean hasTopLevelAlternation(String pattern) {
-        int depth = 0;
-        int i = 0;
-        while (i < pattern.length()) {
-            char c = pattern.charAt(i);
-            if (c == '\\') {
-                i += 2;
-                continue;
-            }
-            if (c == '[') {
-                i = skipCharClass(pattern, i);
-                continue;
-            }
-            if (c == '(') {
-                depth++;
-            } else if (c == ')') {
-                depth = Math.max(0, depth - 1);
-            } else if (c == '|' && depth == 0) {
-                return true;
-            }
-            i++;
-        }
-        return false;
+        return inside.startsWith("?:") ? inside.substring(2) : null;
     }
 
     private static List<String> splitTopLevelAlternation(String pattern) {

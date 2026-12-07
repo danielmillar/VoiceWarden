@@ -161,53 +161,18 @@ public final class ResilientStorageManager implements StorageProvider {
     }
 
     @Override
-    public void saveMute(VoiceMuteRecord mute) {
-        saveMute(mute, null);
-    }
-
-    @Override
     public void saveMute(VoiceMuteRecord mute, String category) {
         Objects.requireNonNull(mute, "mute");
-        if (closed.get()) {
-            return;
-        }
-        Consumer<StorageProvider> queued = p -> p.saveMute(mute, category);
-        StorageProvider current = beginWriteOrQueue(queued);
-        if (current == null) {
-            if (!closed.get()) {
-                fallback.saveMute(mute, category);
-            }
-            return;
-        }
-        Attempt<Boolean> attempt = onProvider(current, p -> {
+        write(Boolean.FALSE, p -> {
             p.saveMute(mute, category);
             return Boolean.TRUE;
         });
-        if (attempt.primaryDown()) {
-            queueAfterFailure(queued);
-        }
-        if (!closed.get()) {
-            fallback.saveMute(mute, category);
-        }
     }
 
     @Override
     public int deactivateActiveMutes(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
-        if (closed.get()) {
-            return 0;
-        }
-        Consumer<StorageProvider> queued = p -> p.deactivateActiveMutes(playerId);
-        StorageProvider current = beginWriteOrQueue(queued);
-        if (current == null) {
-            return closed.get() ? 0 : fallback.deactivateActiveMutes(playerId);
-        }
-        Attempt<Integer> attempt = onProvider(current, p -> p.deactivateActiveMutes(playerId));
-        int local = closed.get() ? 0 : fallback.deactivateActiveMutes(playerId);
-        if (attempt.primaryDown()) {
-            queueAfterFailure(queued);
-        }
-        return attempt.stored() ? attempt.value() : local;
+        return write(0, p -> p.deactivateActiveMutes(playerId));
     }
 
     @Override
@@ -226,11 +191,6 @@ public final class ResilientStorageManager implements StorageProvider {
     }
 
     @Override
-    public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
-        return countMutesInWindow(playerId, since, networkWide, null);
-    }
-
-    @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
         return read(p -> p.countMutesInWindow(playerId, since, networkWide, category));
     }
@@ -238,20 +198,7 @@ public final class ResilientStorageManager implements StorageProvider {
     @Override
     public StrikeRecord recordStrike(StrikeRecord strike) {
         Objects.requireNonNull(strike, "strike");
-        if (closed.get()) {
-            return strike;
-        }
-        Consumer<StorageProvider> queued = p -> p.recordStrike(strike);
-        StorageProvider current = beginWriteOrQueue(queued);
-        if (current == null) {
-            return closed.get() ? strike : fallback.recordStrike(strike);
-        }
-        Attempt<StrikeRecord> attempt = onProvider(current, p -> p.recordStrike(strike));
-        StrikeRecord local = closed.get() ? strike : fallback.recordStrike(strike);
-        if (attempt.primaryDown()) {
-            queueAfterFailure(queued);
-        }
-        return attempt.stored() ? attempt.value() : local;
+        return write(strike, p -> p.recordStrike(strike));
     }
 
     @Override
@@ -262,16 +209,20 @@ public final class ResilientStorageManager implements StorageProvider {
     @Override
     public int pardonStrikes(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
+        return write(0, p -> p.pardonStrikes(playerId));
+    }
+
+    private <T> T write(T closedDefault, Function<StorageProvider, T> operation) {
         if (closed.get()) {
-            return 0;
+            return closedDefault;
         }
-        Consumer<StorageProvider> queued = p -> p.pardonStrikes(playerId);
+        Consumer<StorageProvider> queued = operation::apply;
         StorageProvider current = beginWriteOrQueue(queued);
         if (current == null) {
-            return closed.get() ? 0 : fallback.pardonStrikes(playerId);
+            return closed.get() ? closedDefault : operation.apply(fallback);
         }
-        Attempt<Integer> attempt = onProvider(current, p -> p.pardonStrikes(playerId));
-        int local = closed.get() ? 0 : fallback.pardonStrikes(playerId);
+        Attempt<T> attempt = onProvider(current, operation);
+        T local = closed.get() ? closedDefault : operation.apply(fallback);
         if (attempt.primaryDown()) {
             queueAfterFailure(queued);
         }
@@ -382,41 +333,6 @@ public final class ResilientStorageManager implements StorageProvider {
     public <T> CompletableFuture<T> supplyAsync(Function<StorageProvider, T> operation) {
         Objects.requireNonNull(operation, "operation");
         return CompletableFuture.supplyAsync(() -> operation.apply(this), virtualThreads);
-    }
-
-    public CompletableFuture<Void> saveMuteAsync(VoiceMuteRecord mute) {
-        return supplyAsync(storage -> {
-            storage.saveMute(mute);
-            return null;
-        });
-    }
-
-    public CompletableFuture<Optional<VoiceMuteRecord>> findActiveMuteAsync(UUID playerId) {
-        return supplyAsync(storage -> storage.findActiveMute(playerId, clock.instant()));
-    }
-
-    public CompletableFuture<List<VoiceMuteRecord>> findAllActiveMutesAsync() {
-        return supplyAsync(storage -> storage.findAllActiveMutes(clock.instant()));
-    }
-
-    public CompletableFuture<StrikeRecord> recordStrikeAsync(StrikeRecord strike) {
-        return supplyAsync(storage -> storage.recordStrike(strike));
-    }
-
-    public CompletableFuture<Integer> countActiveStrikesAsync(UUID playerId, Instant since, boolean networkWide) {
-        return supplyAsync(storage -> storage.countActiveStrikes(playerId, since, networkWide));
-    }
-
-    public CompletableFuture<PardonResult> pardonPlayerAsync(UUID playerId) {
-        return supplyAsync(storage -> storage.pardonPlayer(playerId));
-    }
-
-    public CompletableFuture<VoiceReportRecord> saveReportAsync(VoiceReportRecord report) {
-        return supplyAsync(storage -> storage.saveReport(report));
-    }
-
-    public CompletableFuture<List<VoiceReportRecord>> findReportsAsync(boolean unreviewedOnly, int limit) {
-        return supplyAsync(storage -> storage.findReports(unreviewedOnly, limit));
     }
 
     @Override

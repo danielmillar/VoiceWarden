@@ -49,15 +49,6 @@ final class ExpiringCache<K, V> {
         trim();
     }
 
-    synchronized V putIfAbsent(K key, V value) {
-        V existing = get(key);
-        if (existing != null) {
-            return existing;
-        }
-        put(key, value);
-        return null;
-    }
-
     synchronized V update(K key, Function<K, V> create, UnaryOperator<V> change) {
         V current = get(key);
         V next = change.apply(current == null ? create.apply(key) : current);

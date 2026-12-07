@@ -74,7 +74,7 @@ public final class EngineBinaryExtractor {
         return Optional.of(HexFormat.of().formatHex(digest.digest()));
     }
 
-    private static void move(Path temp, Path target) throws IOException {
+    public static void move(Path temp, Path target) throws IOException {
         try {
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {

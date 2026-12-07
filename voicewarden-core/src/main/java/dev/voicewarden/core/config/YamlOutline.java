@@ -100,34 +100,8 @@ final class YamlOutline {
             String withoutComment = stripInlineComment(rest);
             String comment = rest.substring(withoutComment.length()).strip();
             String prefix = matcher.group(1) + matcher.group(2) + matcher.group(3);
-            keyLine = prefix + " " + newValue + (comment.isEmpty() ? "" : " " + comment);
-        }
-
-        void clearInlineValue() {
-            if (keyLine == null) {
-                return;
-            }
-            Matcher matcher = KEY_LINE.matcher(keyLine);
-            if (!matcher.matches()) {
-                return;
-            }
-            String rest = matcher.group(4);
-            String withoutComment = stripInlineComment(rest);
-            String comment = rest.substring(withoutComment.length()).strip();
-            String prefix = matcher.group(1) + matcher.group(2) + matcher.group(3);
-            keyLine = prefix + (comment.isEmpty() ? "" : " " + comment);
-        }
-
-        void renameKey(String newKey) {
-            this.key = newKey;
-            if (keyLine == null) {
-                return;
-            }
-            Matcher matcher = KEY_LINE.matcher(keyLine);
-            if (!matcher.matches()) {
-                return;
-            }
-            keyLine = matcher.group(1) + newKey + matcher.group(3) + matcher.group(4);
+            String valuePart = newValue.isEmpty() ? "" : " " + newValue;
+            keyLine = prefix + valuePart + (comment.isEmpty() ? "" : " " + comment);
         }
 
         static Entry created(String key, int indent, String keyLine) {

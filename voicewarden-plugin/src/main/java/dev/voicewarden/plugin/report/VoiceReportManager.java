@@ -23,7 +23,6 @@ import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -34,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -77,7 +77,7 @@ public final class VoiceReportManager {
     private final Supplier<OpusAudioDecoder> decoders;
     private final SpeakerContextTracker speakers;
     private final StorageProvider storage;
-    private final ReportWebhookSender webhook;
+    private final Function<ReportWebhookPayload, CompletableFuture<?>> webhook;
     private final TaskScheduler scheduler;
     private final PlayerDirectory players;
     private final MessageRenderer messages;
@@ -99,7 +99,7 @@ public final class VoiceReportManager {
             Supplier<OpusAudioDecoder> decoders,
             SpeakerContextTracker speakers,
             StorageProvider storage,
-            ReportWebhookSender webhook,
+            Function<ReportWebhookPayload, CompletableFuture<?>> webhook,
             TaskScheduler scheduler,
             PlayerDirectory players,
             MessageRenderer messages,
@@ -207,11 +207,8 @@ public final class VoiceReportManager {
             } finally {
                 lock.unlock();
             }
-            webhook.send(new ReportWebhookPayload(saved, ownSnapshot, nearby, clip)).whenComplete((ignored, error) -> {
-                if (error != null) {
-                    logger.log(Level.WARNING, "Could not send voice report #" + saved.id() + " to Discord", error);
-                }
-            });
+            webhook.apply(new ReportWebhookPayload(saved, ownSnapshot, nearby, clip))
+                    .whenComplete((ignored, error) -> logError("send voice report #" + saved.id() + " to Discord", error));
             alertStaff(saved, lines, current.staffChatFullTranscript());
             return new Outcome(Status.SUBMITTED, saved, 0);
         }, async).exceptionally(error -> {
@@ -240,22 +237,15 @@ public final class VoiceReportManager {
                 .sorted(Comparator.comparing(KnownPlayer::name, String.CASE_INSENSITIVE_ORDER))
                 .limit(ChestReportMenus.MAX_SIZE)
                 .toList();
-        Map<Integer, KnownPlayer> slots = new LinkedHashMap<>();
-        for (int slot = 0; slot < targets.size(); slot++) {
-            slots.put(slot, targets.get(slot));
-        }
-        ReportMenuHolder holder = ReportMenuHolder.targets(slots);
+        ReportMenuHolder holder = ReportMenuHolder.targets(targets);
         scheduler.runForEntity(reporter, () -> menus.openTargets(reporter, holder, targets));
     }
 
     public void openWindowMenu(Player reporter, KnownPlayer target) {
         List<Integer> presets = config.presetMinutes().isEmpty() ? List.of(config.defaultMinutes()) : config.presetMinutes();
-        Map<Integer, Integer> slots = new LinkedHashMap<>();
-        for (int slot = 0; slot < presets.size() && slot < ChestReportMenus.MAX_SIZE; slot++) {
-            slots.put(slot, presets.get(slot));
-        }
-        ReportMenuHolder holder = ReportMenuHolder.windows(target, slots);
-        scheduler.runForEntity(reporter, () -> menus.openWindows(reporter, holder, presets));
+        List<Integer> capped = presets.size() > ChestReportMenus.MAX_SIZE ? presets.subList(0, ChestReportMenus.MAX_SIZE) : presets;
+        ReportMenuHolder holder = ReportMenuHolder.windows(target, capped);
+        scheduler.runForEntity(reporter, () -> menus.openWindows(reporter, holder, capped));
     }
 
     public void onMenuClick(Player reporter, ReportMenuHolder holder, int slot) {
@@ -279,15 +269,7 @@ public final class VoiceReportManager {
             found.ifPresent(report -> openBook(viewer, TranscriptBook.build(messages, report.targetName(),
                     TranscriptLine.parseSnapshot(report.transcriptSnapshot()), report.windowMinutes())));
             return found.isPresent();
-        }).whenComplete((ignored, error) -> {
-            if (error != null) {
-                logger.log(Level.WARNING, "Could not load voice report #" + reportId, error);
-            }
-        });
-    }
-
-    public void openTranscriptBook(Player viewer, String targetName, List<TranscriptLine> lines, int minutes) {
-        openBook(viewer, TranscriptBook.build(messages, targetName, lines, minutes));
+        }).whenComplete((ignored, error) -> logError("load voice report #" + reportId, error));
     }
 
     public CompletableFuture<List<VoiceReportRecord>> listReports(boolean unreviewedOnly, int limit) {
@@ -314,11 +296,7 @@ public final class VoiceReportManager {
             }
             deliver(viewer, lines);
             return reports;
-        }).whenComplete((ignored, error) -> {
-            if (error != null) {
-                logger.log(Level.WARNING, "Could not load voice report inbox for " + viewer.getName(), error);
-            }
-        });
+        }).whenComplete((ignored, error) -> logError("load voice report inbox for " + viewer.getName(), error));
     }
 
     public CompletableFuture<Boolean> markReviewed(long reportId, String reviewer) {
@@ -331,11 +309,7 @@ public final class VoiceReportManager {
                 deliver(reviewer, List.of(messages.render(MessageKey.REPORT_INBOX_REVIEWED, Map.of("id", Long.toString(reportId)))));
             }
             return changed;
-        }).whenComplete((ignored, error) -> {
-            if (error != null) {
-                logger.log(Level.WARNING, "Could not mark voice report #" + reportId + " reviewed", error);
-            }
-        });
+        }).whenComplete((ignored, error) -> logError("mark voice report #" + reportId + " reviewed", error));
     }
 
     public Optional<Long> cooldownRemaining(UUID reporterId) {
@@ -422,21 +396,21 @@ public final class VoiceReportManager {
         if (lastReportClaims.size() > COOLDOWN_PRUNE_THRESHOLD) {
             pruneCooldowns(now, cooldownSeconds);
         }
-        CooldownClaim next = new CooldownClaim(now, claimTokens.incrementAndGet());
-        while (true) {
-            CooldownClaim last = lastReportClaims.get(reporterId);
-            if (last == null) {
-                if (lastReportClaims.putIfAbsent(reporterId, next) == null) {
-                    return next;
-                }
-                continue;
+        CooldownClaim[] claimed = new CooldownClaim[1];
+        lastReportClaims.compute(reporterId, (id, last) -> {
+            if (last != null && cooldownSeconds > 0 && now - last.timestampMillis() < cooldownSeconds * 1000L) {
+                return last;
             }
-            if (cooldownSeconds > 0 && now - last.timestampMillis() < cooldownSeconds * 1000L) {
-                return null;
-            }
-            if (lastReportClaims.replace(reporterId, last, next)) {
-                return next;
-            }
+            CooldownClaim next = new CooldownClaim(now, claimTokens.incrementAndGet());
+            claimed[0] = next;
+            return next;
+        });
+        return claimed[0];
+    }
+
+    private void logError(String action, @Nullable Throwable error) {
+        if (error != null) {
+            logger.log(Level.WARNING, "Could not " + action, error);
         }
     }
 

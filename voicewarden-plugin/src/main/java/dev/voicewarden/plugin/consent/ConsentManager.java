@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -44,7 +45,7 @@ public final class ConsentManager implements ConsentView {
     private final TaskScheduler scheduler;
     private final PlayerDirectory players;
     private final MessageRenderer messages;
-    private final ConsentPrompt javaMenu;
+    private final BiConsumer<Player, ConsentManager> javaMenu;
     private final BedrockConsentForms bedrock;
     private final Clock clock;
     private final Consumer<UUID> onDenied;
@@ -60,7 +61,7 @@ public final class ConsentManager implements ConsentView {
             TaskScheduler scheduler,
             PlayerDirectory players,
             MessageRenderer messages,
-            ConsentPrompt javaMenu,
+            BiConsumer<Player, ConsentManager> javaMenu,
             BedrockConsentForms bedrock,
             Clock clock,
             Consumer<UUID> onDenied,
@@ -132,15 +133,7 @@ public final class ConsentManager implements ConsentView {
     }
 
     public void onJoin(Player player) {
-        ConsentConfig current = config;
-        if (player.hasPermission(VoiceBackendManager.BYPASS_PERMISSION) || !needsPrompt(player.getUniqueId())) {
-            return;
-        }
-        if (current.mode() == ConsentConfig.Mode.NOTICE) {
-            sendNoticeAndAutoAccept(player, current.rulesVersion());
-            return;
-        }
-        schedulePrompt(player, current.guiDelayTicks());
+        promptIfNeeded(player, config, true);
     }
 
     public CompletableFuture<Void> reset(UUID playerId) {
@@ -222,20 +215,24 @@ public final class ConsentManager implements ConsentView {
             return;
         }
         for (Player player : onlinePlayers) {
-            scheduler.runForEntity(player, () -> repromptAfterReload(player, newConfig));
+            scheduler.runForEntity(player, () -> promptIfNeeded(player, newConfig, false));
         }
     }
 
-    private void repromptAfterReload(Player player, ConsentConfig newConfig) {
+    private void promptIfNeeded(Player player, ConsentConfig current, boolean delayed) {
         UUID playerId = player.getUniqueId();
         if (player.hasPermission(VoiceBackendManager.BYPASS_PERMISSION) || !needsPrompt(playerId)) {
             return;
         }
-        if (newConfig.mode() == ConsentConfig.Mode.NOTICE) {
-            sendNoticeAndAutoAccept(player, newConfig.rulesVersion());
+        if (current.mode() == ConsentConfig.Mode.NOTICE) {
+            sendNoticeAndAutoAccept(player, current.rulesVersion());
             return;
         }
-        if (store.status(playerId, newConfig.rulesVersion()) == ConsentStatus.OUTDATED) {
+        if (delayed) {
+            schedulePrompt(player, current.guiDelayTicks());
+            return;
+        }
+        if (store.status(playerId, current.rulesVersion()) == ConsentStatus.OUTDATED) {
             player.sendMessage(messages.render(MessageKey.CONSENT_RULES_UPDATED, player, Map.of()));
         }
         openPrompt(player);
@@ -263,21 +260,15 @@ public final class ConsentManager implements ConsentView {
     }
 
     private boolean claimBlockedNotice(UUID playerId, long now) {
-        while (true) {
-            Long previous = lastBlockedNotice.get(playerId);
-            if (previous == null) {
-                if (lastBlockedNotice.putIfAbsent(playerId, now) == null) {
-                    return true;
-                }
-                continue;
+        boolean[] claimed = {false};
+        lastBlockedNotice.compute(playerId, (id, previous) -> {
+            if (previous != null && now - previous < BLOCKED_NOTICE_COOLDOWN_MS) {
+                return previous;
             }
-            if (now - previous < BLOCKED_NOTICE_COOLDOWN_MS) {
-                return false;
-            }
-            if (lastBlockedNotice.replace(playerId, previous, now)) {
-                return true;
-            }
-        }
+            claimed[0] = true;
+            return now;
+        });
+        return claimed[0];
     }
 
     private void schedulePrompt(Player player, long delayTicks) {
@@ -298,7 +289,7 @@ public final class ConsentManager implements ConsentView {
         if (bedrock.isBedrock(player.getUniqueId())) {
             bedrock.open(player, this);
         } else {
-            javaMenu.open(player, this);
+            javaMenu.accept(player, this);
         }
     }
 
@@ -343,7 +334,7 @@ public final class ConsentManager implements ConsentView {
                 }
                 player.sendMessage(messages.render(confirmation, player, Map.of()));
                 if (needsPrompt(playerId)) {
-                    repromptAfterReload(player, config);
+                    promptIfNeeded(player, config, false);
                 }
             });
         });

@@ -33,10 +33,6 @@ public final class VoicePacketPolicy {
         return gate;
     }
 
-    public Settings settings() {
-        return settings;
-    }
-
     public void update(Settings newSettings) {
         this.settings = Objects.requireNonNull(newSettings, "newSettings");
     }

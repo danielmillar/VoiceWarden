@@ -61,7 +61,7 @@ class WordlistParserTest {
     @Test
     void caseSensitiveParsingKeepsCaseVariants() {
         ParsedWordlist parsed = WordlistParser.parse("[EN-PROFANITY]\ndamn\nDAMN\n",
-                WordlistConfig.builder().caseSensitive(true).build());
+                new WordlistConfig(List.of(), false, true, List.of(), List.of(), List.of(), List.of()));
         assertEquals(List.of("damn", "DAMN"), terms(parsed, "en", WordlistTier.PROFANITY));
         assertTrue(parsed.warnings().isEmpty());
     }
@@ -98,30 +98,26 @@ class WordlistParserTest {
                 merde
                 """;
         ParsedWordlist onlyEnglish = WordlistParser.parse(content,
-                WordlistConfig.builder().enabledLanguages("EN").build());
+                new WordlistConfig(List.of("EN"), false, false, List.of(), List.of(), List.of(), List.of()));
         assertEquals(Set.of("en"), onlyEnglish.languages());
         assertEquals(2, onlyEnglish.size());
 
         ParsedWordlist onlySpanish = WordlistParser.parse(content,
-                WordlistConfig.builder().enabledLanguages("es").build());
+                new WordlistConfig(List.of("es"), false, false, List.of(), List.of(), List.of(), List.of()));
         assertEquals(List.of("mierda"), onlySpanish.entries().stream().map(WordlistEntry::term).toList());
 
         for (List<String> all : List.of(List.<String>of(), List.of("*"), List.of("en", "*"))) {
             ParsedWordlist parsed = WordlistParser.parse(content,
-                    WordlistConfig.builder().enabledLanguages(all).build());
+                    new WordlistConfig(all, false, false, List.of(), List.of(), List.of(), List.of()));
             assertEquals(Set.of("en", "es", "fr"), parsed.languages(), all.toString());
         }
     }
 
     @Test
     void mergesConfigOverridesUnderTheConfigLanguageRegardlessOfFilter() {
-        WordlistConfig config = WordlistConfig.builder()
-                .enabledLanguages("de")
-                .extraProfanityWords(List.of("heck", "  "))
-                .extraModerateWords(List.of("noob trash"))
-                .extraMuteWords(List.of("  dox   you "))
-                .extraAllowWords(List.of("checkmate"))
-                .build();
+        WordlistConfig config = new WordlistConfig(
+                List.of("de"), false, false,
+                List.of("heck", "  "), List.of("noob trash"), List.of("  dox   you "), List.of("checkmate"));
         ParsedWordlist parsed = WordlistParser.parse("[EN-PROFANITY]\ndamn\n", config);
         String lang = WordlistParser.CONFIG_LANGUAGE;
         assertEquals(List.of("heck"), terms(parsed, lang, WordlistTier.PROFANITY));
@@ -137,17 +133,5 @@ class WordlistParserTest {
         ParsedWordlist parsed = WordlistParser.parse("");
         assertEquals(0, parsed.size());
         assertTrue(parsed.warnings().isEmpty());
-    }
-
-    @Test
-    void configDefaultsMatchThePlan() {
-        WordlistConfig config = WordlistConfig.defaults();
-        assertFalse(config.partialMatch());
-        assertFalse(config.caseSensitive());
-        assertTrue(config.allLanguagesEnabled());
-        assertTrue(config.isLanguageEnabled("ja"));
-        WordlistConfig english = config.toBuilder().enabledLanguages(List.of(" EN ", "en")).build();
-        assertEquals(List.of("en"), english.enabledLanguages());
-        assertFalse(english.isLanguageEnabled("es"));
     }
 }

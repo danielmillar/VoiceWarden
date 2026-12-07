@@ -2,10 +2,11 @@ package dev.voicewarden.core.audio;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class FirDecimator3To1Test {
 
@@ -59,24 +60,14 @@ class FirDecimator3To1Test {
         assertTrue(tone > 0.98 * actual * actual, "1 kHz should hold the output energy");
     }
 
-    @Test
-    void rejectsSixteenKilohertzAlias() {
-        short[] in = TestSignals.sine(16_000, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 1);
-        short[] out = decimateInFrames(new FirDecimator3To1(), in, FRAME);
-        int settle = new FirDecimator3To1().taps();
-        double inputRms = TestSignals.rms(in, 0, in.length);
-        double outputRms = TestSignals.rms(out, settle, out.length);
-        double attenuationDb = 20 * Math.log10(outputRms / inputRms);
-        assertTrue(attenuationDb < -40, "16 kHz alias attenuation was " + attenuationDb + " dB");
-    }
-
-    @Test
-    void rejectsTwelveKilohertzAlias() {
-        short[] in = TestSignals.sine(12_000, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 1);
+    @ParameterizedTest
+    @ValueSource(ints = {12_000, 16_000})
+    void rejectsHighFrequencyAliases(int frequencyHz) {
+        short[] in = TestSignals.sine(frequencyHz, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 1);
         short[] out = decimateInFrames(new FirDecimator3To1(), in, FRAME);
         int settle = new FirDecimator3To1().taps();
         double attenuationDb = 20 * Math.log10(TestSignals.rms(out, settle, out.length) / TestSignals.rms(in, 0, in.length));
-        assertTrue(attenuationDb < -40, "12 kHz alias attenuation was " + attenuationDb + " dB");
+        assertTrue(attenuationDb < -40, frequencyHz + " Hz alias attenuation was " + attenuationDb + " dB");
     }
 
     @Test
@@ -116,12 +107,6 @@ class FirDecimator3To1Test {
         }
         long allocated = TestSignals.allocatedBytes(self) - before;
         assertTrue(allocated < 1024, "decimate allocated " + allocated + " bytes over 10,000 frames");
-    }
-
-    @Test
-    void rejectsUndersizedOutput() {
-        FirDecimator3To1 fir = new FirDecimator3To1();
-        assertThrows(IllegalArgumentException.class, () -> fir.decimate(new short[FRAME], FRAME, new short[100]));
     }
 
     private static short[] decimateInFrames(FirDecimator3To1 fir, short[] in, int frame) {

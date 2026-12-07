@@ -31,16 +31,23 @@ public class ManualScheduler implements TaskScheduler {
         public void cancel() {
             cancelled = true;
         }
-
-        @Override
-        public boolean isCancelled() {
-            return cancelled;
-        }
     }
 
     private final List<Task> pending = new ArrayList<>();
     private final Set<Entity> retired = new HashSet<>();
+    private boolean deferAsync;
+    private boolean deferEntity;
     private int entityTasksRun;
+
+    public ManualScheduler deferAsync() {
+        deferAsync = true;
+        return this;
+    }
+
+    public ManualScheduler deferEntity() {
+        deferEntity = true;
+        return this;
+    }
 
     public void retire(Entity entity) {
         retired.add(entity);
@@ -81,18 +88,13 @@ public class ManualScheduler implements TaskScheduler {
     }
 
     @Override
-    public TaskHandle runGlobalDelayed(Runnable task, long delayTicks) {
-        return later(task, delayTicks, false);
-    }
-
-    @Override
     public TaskHandle runGlobalFixedRate(Runnable task, long initialDelayTicks, long periodTicks) {
         return later(task, initialDelayTicks, true);
     }
 
     @Override
     public TaskHandle runAsync(Runnable task) {
-        return now(task);
+        return deferAsync ? later(task, 0, false) : now(task);
     }
 
     @Override
@@ -111,7 +113,7 @@ public class ManualScheduler implements TaskScheduler {
             return TaskHandle.NONE;
         }
         entityTasksRun++;
-        return now(task);
+        return deferEntity ? later(task, 0, false) : now(task);
     }
 
     @Override

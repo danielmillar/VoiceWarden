@@ -367,43 +367,35 @@ public final class ShardedAudioPipeline implements AutoCloseable {
 
     private record CountingSink(AudioEventSink delegate, PipelineCounters counters) implements AudioEventSink {
 
-        @Override
-        public void onLiveChunk(LiveAudioChunk chunk) {
-            counters.liveChunksEmitted.increment();
+        private void forward(Runnable call) {
             try {
-                delegate.onLiveChunk(chunk);
+                call.run();
             } catch (RuntimeException e) {
                 counters.processingErrors.increment();
             }
+        }
+
+        @Override
+        public void onLiveChunk(LiveAudioChunk chunk) {
+            counters.liveChunksEmitted.increment();
+            forward(() -> delegate.onLiveChunk(chunk));
         }
 
         @Override
         public void onFinalUtterance(FinalUtterance utterance) {
             counters.finalUtterancesEmitted.increment();
-            try {
-                delegate.onFinalUtterance(utterance);
-            } catch (RuntimeException e) {
-                counters.processingErrors.increment();
-            }
+            forward(() -> delegate.onFinalUtterance(utterance));
         }
 
         @Override
         public void onAcousticAbuse(AcousticAbuseEvent event) {
             counters.acousticAbuseEmitted.increment();
-            try {
-                delegate.onAcousticAbuse(event);
-            } catch (RuntimeException e) {
-                counters.processingErrors.increment();
-            }
+            forward(() -> delegate.onAcousticAbuse(event));
         }
 
         @Override
         public void onAudioTagSlice(AudioTagSlice slice) {
-            try {
-                delegate.onAudioTagSlice(slice);
-            } catch (RuntimeException e) {
-                counters.processingErrors.increment();
-            }
+            forward(() -> delegate.onAudioTagSlice(slice));
         }
     }
 }

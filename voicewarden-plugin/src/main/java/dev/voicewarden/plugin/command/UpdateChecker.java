@@ -1,10 +1,10 @@
 package dev.voicewarden.plugin.command;
 
-import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import dev.voicewarden.plugin.pipeline.EngineBinaryExtractor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -13,23 +13,17 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 import java.util.regex.Matcher;
@@ -45,26 +39,15 @@ public class UpdateChecker implements AutoCloseable {
     public static final String USER_AGENT = "VoiceWarden-UpdateCheck";
     public static final String EXPECTED_PLUGIN_NAME = "VoiceWarden";
 
-    private static final Pattern TAG_NAME = Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
     private static final Pattern VERSION = Pattern.compile("v?\\d+(?:\\.\\d+)*(?:[-+][0-9A-Za-z.-]+)?");
     private static final Pattern PLUGIN_NAME_LINE = Pattern.compile("(?m)^name\\s*:\\s*[\"']?([^\"'#\\r\\n]+)[\"']?\\s*(?:#.*)?$");
     private static final int MAX_ERROR_LENGTH = 120;
 
-    public enum Status {
-        UP_TO_DATE,
-        UPDATE_AVAILABLE,
-        FAILED
-    }
+    public enum Status { UP_TO_DATE, UPDATE_AVAILABLE, FAILED }
 
-    public enum StageStatus {
-        STAGED,
-        ALREADY_STAGED,
-        UP_TO_DATE,
-        FAILED
-    }
+    public enum StageStatus { STAGED, ALREADY_STAGED, UP_TO_DATE, FAILED }
 
     public record ReleaseAsset(String fileName, URI downloadUri, String sha256) {
-
         public ReleaseAsset {
             Objects.requireNonNull(fileName, "fileName");
             Objects.requireNonNull(downloadUri, "downloadUri");
@@ -73,27 +56,21 @@ public class UpdateChecker implements AutoCloseable {
     }
 
     public record Result(Status status, String current, String latest, String message, @Nullable ReleaseAsset asset) {
-
-        public Result(Status status, String current, String latest, String message) {
-            this(status, current, latest, message, null);
-        }
-
         public Result {
             Objects.requireNonNull(status, "status");
             Objects.requireNonNull(current, "current");
-            latest = latest == null ? "" : latest;
-            message = message == null ? "" : message;
+            latest = Objects.requireNonNullElse(latest, "");
+            message = Objects.requireNonNullElse(message, "");
         }
     }
 
     public record StageResult(StageStatus status, String current, String latest, String fileName, String message) {
-
         public StageResult {
             Objects.requireNonNull(status, "status");
             Objects.requireNonNull(current, "current");
-            latest = latest == null ? "" : latest;
-            fileName = fileName == null ? "" : fileName;
-            message = message == null ? "" : message;
+            latest = Objects.requireNonNullElse(latest, "");
+            fileName = Objects.requireNonNullElse(fileName, "");
+            message = Objects.requireNonNullElse(message, "");
         }
     }
 
@@ -101,7 +78,7 @@ public class UpdateChecker implements AutoCloseable {
     private final String currentVersion;
     private final Duration timeout;
     private final HttpClient http;
-    private final AtomicReference<CompletableFuture<StageResult>> inFlightStage = new AtomicReference<>();
+    private @Nullable CompletableFuture<StageResult> inFlightStage;
     private volatile @Nullable String cachedEtag;
     private volatile @Nullable Result cachedResult;
 
@@ -113,10 +90,6 @@ public class UpdateChecker implements AutoCloseable {
                 .connectTimeout(timeout)
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
-    }
-
-    public String currentVersion() {
-        return currentVersion;
     }
 
     public CompletableFuture<Result> check() {
@@ -144,25 +117,21 @@ public class UpdateChecker implements AutoCloseable {
         }
     }
 
-    public CompletableFuture<StageResult> stageUpdate(Path updateDir) {
+    public synchronized CompletableFuture<StageResult> stageUpdate(Path updateDir) {
         Objects.requireNonNull(updateDir, "updateDir");
-        CompletableFuture<StageResult> existing = inFlightStage.get();
-        if (existing != null) {
-            return existing;
+        if (inFlightStage != null) {
+            return inFlightStage;
         }
         CompletableFuture<StageResult> created = new CompletableFuture<>();
-        if (!inFlightStage.compareAndSet(null, created)) {
-            CompletableFuture<StageResult> raced = inFlightStage.get();
-            return raced != null ? raced : stageUpdate(updateDir);
-        }
+        inFlightStage = created;
         check().thenCompose(result -> downloadAndStage(result, updateDir))
                 .whenComplete((stageResult, error) -> {
-                    inFlightStage.compareAndSet(created, null);
-                    if (error != null) {
-                        created.complete(stageFailed("", "", describe(error)));
-                    } else {
-                        created.complete(stageResult);
+                    synchronized (this) {
+                        if (inFlightStage == created) {
+                            inFlightStage = null;
+                        }
                     }
+                    created.complete(error != null ? stageFailed("", "", describe(error)) : stageResult);
                 });
         return created;
     }
@@ -186,6 +155,7 @@ public class UpdateChecker implements AutoCloseable {
                     stageFailed(checkResult.latest(), "", "invalid release asset filename: " + asset.fileName()));
         }
         Path destination = updateDir.resolve(safeFileName);
+        Path tempFile;
         try {
             if (Files.isRegularFile(destination)
                     && isValidVoiceWardenJar(destination)
@@ -194,17 +164,10 @@ public class UpdateChecker implements AutoCloseable {
                         new StageResult(StageStatus.ALREADY_STAGED, currentVersion, checkResult.latest(), safeFileName, ""));
             }
             Files.createDirectories(updateDir);
-        } catch (IOException e) {
-            return CompletableFuture.completedFuture(stageFailed(checkResult.latest(), safeFileName, describe(e)));
-        }
-
-        Path tempFile;
-        try {
             tempFile = Files.createTempFile(updateDir, safeFileName, ".tmp");
         } catch (IOException e) {
             return CompletableFuture.completedFuture(stageFailed(checkResult.latest(), safeFileName, describe(e)));
         }
-
         HttpRequest downloadRequest = HttpRequest.newBuilder(asset.downloadUri())
                 .timeout(DOWNLOAD_TIMEOUT)
                 .header("User-Agent", USER_AGENT)
@@ -221,13 +184,8 @@ public class UpdateChecker implements AutoCloseable {
     }
 
     private StageResult finalizeDownload(
-            HttpResponse<Path> response,
-            Path tempFile,
-            Path updateDir,
-            Path destination,
-            String fileName,
-            String latestVersion,
-            String expectedSha256) {
+            HttpResponse<Path> response, Path tempFile, Path updateDir, Path destination,
+            String fileName, String latestVersion, String expectedSha256) {
         try {
             if (response.statusCode() != 200) {
                 return stageFailed(latestVersion, fileName, "download failed with HTTP " + response.statusCode());
@@ -239,7 +197,7 @@ public class UpdateChecker implements AutoCloseable {
                 return stageFailed(latestVersion, fileName, "downloaded file is not a valid VoiceWarden plugin JAR");
             }
             removeOlderStagedJars(updateDir, destination);
-            moveAtomically(tempFile, destination);
+            EngineBinaryExtractor.move(tempFile, destination);
             return new StageResult(StageStatus.STAGED, currentVersion, latestVersion, fileName, "");
         } catch (IOException e) {
             return stageFailed(latestVersion, fileName, describe(e));
@@ -251,23 +209,21 @@ public class UpdateChecker implements AutoCloseable {
     Result interpret(HttpResponse<String> response) {
         if (response.statusCode() == 304) {
             Result previous = cachedResult;
-            if (previous != null) {
-                return previous;
-            }
-            return failed("release server returned 304 without a cached release");
+            return previous != null ? previous : failed("release server returned 304 without a cached release");
         }
         if (response.statusCode() != 200) {
             return failed("the release server answered HTTP " + response.statusCode());
         }
-        Optional<String> latest = parseVersion(response.body());
+        String body = response.body();
+        JsonObject root = parseJsonObject(body);
+        Optional<String> latest = root != null ? versionFromJson(root) : parseVersion(body);
         if (latest.isEmpty()) {
             return failed("the release server did not name a version");
         }
         String version = latest.get();
-        ReleaseAsset asset = parseAsset(response.body()).orElse(null);
-        Result result = compare(version, currentVersion) > 0
-                ? new Result(Status.UPDATE_AVAILABLE, currentVersion, version, "", asset)
-                : new Result(Status.UP_TO_DATE, currentVersion, version, "", asset);
+        ReleaseAsset asset = root != null ? assetFromJson(root).orElse(null) : null;
+        Result result = new Result(compare(version, currentVersion) > 0 ? Status.UPDATE_AVAILABLE : Status.UP_TO_DATE,
+                currentVersion, version, "", asset);
         response.headers().firstValue("ETag").ifPresent(etag -> cachedEtag = etag);
         cachedResult = result;
         return result;
@@ -277,34 +233,43 @@ public class UpdateChecker implements AutoCloseable {
         if (body == null) {
             return Optional.empty();
         }
-        Matcher tag = TAG_NAME.matcher(body);
-        if (tag.find()) {
-            return Optional.of(strip(tag.group(1)));
+        JsonObject root = parseJsonObject(body);
+        if (root != null) {
+            return versionFromJson(root);
         }
         String trimmed = body.trim();
         return VERSION.matcher(trimmed).matches() ? Optional.of(strip(trimmed)) : Optional.empty();
     }
 
     public static Optional<ReleaseAsset> parseAsset(String body) {
+        JsonObject root = parseJsonObject(body);
+        return root == null ? Optional.empty() : assetFromJson(root);
+    }
+
+    private static @Nullable JsonObject parseJsonObject(@Nullable String body) {
         if (body == null || body.isBlank()) {
-            return Optional.empty();
+            return null;
         }
-        JsonElement parsed;
         try {
-            parsed = JsonParser.parseString(body);
+            JsonElement parsed = JsonParser.parseString(body);
+            return parsed.isJsonObject() ? parsed.getAsJsonObject() : null;
         } catch (JsonParseException e) {
-            return Optional.empty();
+            return null;
         }
-        if (!parsed.isJsonObject()) {
-            return Optional.empty();
-        }
-        JsonElement assetsElement = parsed.getAsJsonObject().get("assets");
+    }
+
+    private static Optional<String> versionFromJson(JsonObject root) {
+        String tag = stringField(root, "tag_name");
+        return tag == null || tag.isBlank() ? Optional.empty() : Optional.of(strip(tag));
+    }
+
+    private static Optional<ReleaseAsset> assetFromJson(JsonObject root) {
+        JsonElement assetsElement = root.get("assets");
         if (assetsElement == null || !assetsElement.isJsonArray()) {
             return Optional.empty();
         }
-        JsonArray assets = assetsElement.getAsJsonArray();
         ReleaseAsset fallback = null;
-        for (JsonElement element : assets) {
+        for (JsonElement element : assetsElement.getAsJsonArray()) {
             if (!element.isJsonObject()) {
                 continue;
             }
@@ -320,8 +285,7 @@ public class UpdateChecker implements AutoCloseable {
             } catch (IllegalArgumentException e) {
                 continue;
             }
-            String sha256 = parseSha256Digest(stringField(obj, "digest"));
-            ReleaseAsset candidate = new ReleaseAsset(name, uri, sha256);
+            ReleaseAsset candidate = new ReleaseAsset(name, uri, parseSha256Digest(stringField(obj, "digest")));
             if (name.toLowerCase(Locale.ROOT).startsWith("voicewarden")) {
                 return Optional.of(candidate);
             }
@@ -336,18 +300,12 @@ public class UpdateChecker implements AutoCloseable {
         List<Integer> a = numbers(left);
         List<Integer> b = numbers(right);
         for (int i = 0; i < Math.max(a.size(), b.size()); i++) {
-            int x = i < a.size() ? a.get(i) : 0;
-            int y = i < b.size() ? b.get(i) : 0;
-            if (x != y) {
-                return Integer.compare(x, y);
+            int cmp = Integer.compare(i < a.size() ? a.get(i) : 0, i < b.size() ? b.get(i) : 0);
+            if (cmp != 0) {
+                return cmp;
             }
         }
-        boolean leftPre = isPreRelease(left);
-        boolean rightPre = isPreRelease(right);
-        if (leftPre != rightPre) {
-            return leftPre ? -1 : 1;
-        }
-        return 0;
+        return Boolean.compare(strip(right).contains("-"), strip(left).contains("-"));
     }
 
     @Override
@@ -356,7 +314,7 @@ public class UpdateChecker implements AutoCloseable {
     }
 
     private Result failed(String message) {
-        return new Result(Status.FAILED, currentVersion, "", message);
+        return new Result(Status.FAILED, currentVersion, "", message, null);
     }
 
     private StageResult stageFailed(String latest, String fileName, String message) {
@@ -373,54 +331,30 @@ public class UpdateChecker implements AutoCloseable {
 
     private static @Nullable String sanitizeFileName(String raw) {
         String trimmed = raw.strip();
-        if (trimmed.isEmpty() || trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("..")
-                || !trimmed.toLowerCase(Locale.ROOT).endsWith(".jar")) {
-            return null;
-        }
-        return trimmed;
+        return trimmed.isEmpty() || trimmed.contains("/") || trimmed.contains("\\") || trimmed.contains("..")
+                || !trimmed.toLowerCase(Locale.ROOT).endsWith(".jar") ? null : trimmed;
     }
 
     private static @Nullable String stringField(JsonObject obj, String key) {
-        JsonElement element = obj.get(key);
-        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) {
-            return null;
-        }
-        return element.getAsString();
+        JsonElement el = obj.get(key);
+        return el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isString() ? el.getAsString() : null;
     }
 
     private static String parseSha256Digest(@Nullable String digest) {
-        if (digest == null || digest.isBlank()) {
+        if (digest == null) {
             return "";
         }
         String trimmed = digest.strip().toLowerCase(Locale.ROOT);
-        if (trimmed.startsWith("sha256:")) {
-            return trimmed.substring("sha256:".length()).strip();
-        }
-        return "";
+        return trimmed.startsWith("sha256:") ? trimmed.substring("sha256:".length()).strip() : "";
     }
 
     private static boolean matchesExpectedHash(Path file, String expectedSha256) throws IOException {
-        if (expectedSha256 == null || expectedSha256.isBlank()) {
-            return true;
-        }
-        return sha256Hex(file).equalsIgnoreCase(expectedSha256);
+        return expectedSha256 == null || expectedSha256.isBlank()
+                || EngineBinaryExtractor.sha256(file).equalsIgnoreCase(expectedSha256);
     }
 
     static String sha256Hex(Path file) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
-        byte[] buffer = new byte[8192];
-        try (InputStream in = Files.newInputStream(file)) {
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                digest.update(buffer, 0, read);
-            }
-        }
-        return HexFormat.of().formatHex(digest.digest());
+        return EngineBinaryExtractor.sha256(file);
     }
 
     static boolean isValidVoiceWardenJar(Path file) {
@@ -433,8 +367,7 @@ public class UpdateChecker implements AutoCloseable {
                 return false;
             }
             try (InputStream in = jar.getInputStream(descriptor)) {
-                String content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-                Matcher matcher = PLUGIN_NAME_LINE.matcher(content);
+                Matcher matcher = PLUGIN_NAME_LINE.matcher(new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 return matcher.find() && EXPECTED_PLUGIN_NAME.equals(matcher.group(1).strip());
             }
         } catch (IOException | RuntimeException e) {
@@ -453,14 +386,6 @@ public class UpdateChecker implements AutoCloseable {
         }
     }
 
-    private static void moveAtomically(Path source, Path target) throws IOException {
-        try {
-            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } catch (AtomicMoveNotSupportedException e) {
-            Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
     private static void deleteQuietly(Path file) {
         try {
             Files.deleteIfExists(file);
@@ -473,14 +398,9 @@ public class UpdateChecker implements AutoCloseable {
         return trimmed.startsWith("v") || trimmed.startsWith("V") ? trimmed.substring(1) : trimmed;
     }
 
-    private static boolean isPreRelease(String version) {
-        return strip(version).contains("-");
-    }
-
     private static List<Integer> numbers(String version) {
-        String core = strip(version).split("[-+]", 2)[0];
         List<Integer> parts = new ArrayList<>();
-        for (String part : core.split("\\.")) {
+        for (String part : strip(version).split("[-+]", 2)[0].split("\\.")) {
             try {
                 parts.add(Integer.parseInt(part));
             } catch (NumberFormatException e) {

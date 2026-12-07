@@ -1,19 +1,10 @@
 package dev.voicewarden.plugin.scheduler;
 
+@FunctionalInterface
 public interface TaskHandle {
 
-    TaskHandle NONE = new TaskHandle() {
-        @Override
-        public void cancel() {
-        }
-
-        @Override
-        public boolean isCancelled() {
-            return true;
-        }
+    TaskHandle NONE = () -> {
     };
 
     void cancel();
-
-    boolean isCancelled();
 }

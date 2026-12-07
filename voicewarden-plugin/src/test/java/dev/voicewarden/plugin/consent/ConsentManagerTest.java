@@ -56,7 +56,7 @@ class ConsentManagerTest {
 
     private ConsentManager manager(ConsentConfig config) {
         store = new ConsentStore(dir.resolve("consent.properties"));
-        return new ConsentManager(store, config, scheduler, players, TestMessages.renderer(), javaMenu, bedrock, clock,
+        return new ConsentManager(store, config, scheduler, players, TestMessages.renderer(), javaMenu::open, bedrock, clock,
                 deniedCallbacks::add, Logger.getLogger("test"));
     }
 
@@ -374,16 +374,7 @@ class ConsentManagerTest {
 
         consent.onConfigReload(config(true, Mode.GUI, OnDeny.IGNORE, 2), List.of());
 
-        InventoryClickEvent clickV1 = mock(InventoryClickEvent.class);
-        InventoryView view = mock(InventoryView.class);
-        Inventory top = mock(Inventory.class);
-        when(top.getHolder(false)).thenReturn(new ConsentMenuHolder(1));
-        when(view.getTopInventory()).thenReturn(top);
-        when(clickV1.getView()).thenReturn(view);
-        when(clickV1.getWhoClicked()).thenReturn(steve);
-        when(clickV1.getRawSlot()).thenReturn(ConsentMenuHolder.ACCEPT_SLOT);
-
-        listener.onClick(clickV1);
+        listener.onClick(click(steve, ConsentMenuHolder.ACCEPT_SLOT, 1));
         assertEquals(1, store.record(steve.getUniqueId()).orElseThrow().rulesVersion());
         assertEquals(ConsentStatus.OUTDATED, consent.status(steve.getUniqueId()));
         assertEquals(List.of(steve), javaMenu.opened);
@@ -396,7 +387,7 @@ class ConsentManagerTest {
         java.nio.file.Files.writeString(blockingDir.resolve("file"), "busy");
         ConsentStore failingStore = new ConsentStore(blockingDir);
         ConsentManager consent = new ConsentManager(failingStore, config(true, Mode.GUI, OnDeny.KICK, 1),
-                scheduler, players, TestMessages.renderer(), javaMenu, bedrock, clock, deniedCallbacks::add, Logger.getLogger("test"));
+                scheduler, players, TestMessages.renderer(), javaMenu::open, bedrock, clock, deniedCallbacks::add, Logger.getLogger("test"));
         Player steve = players.join("Steve");
 
         consent.deny(steve);
@@ -405,10 +396,14 @@ class ConsentManagerTest {
     }
 
     private static InventoryClickEvent click(Player player, int rawSlot) {
+        return click(player, rawSlot, 0);
+    }
+
+    private static InventoryClickEvent click(Player player, int rawSlot, int rulesVersion) {
         InventoryClickEvent event = mock(InventoryClickEvent.class);
         InventoryView view = mock(InventoryView.class);
         Inventory top = mock(Inventory.class);
-        when(top.getHolder(false)).thenReturn(new ConsentMenuHolder());
+        when(top.getHolder(false)).thenReturn(new ConsentMenuHolder(rulesVersion));
         when(view.getTopInventory()).thenReturn(top);
         when(event.getView()).thenReturn(view);
         when(event.getWhoClicked()).thenReturn(player);
@@ -426,11 +421,10 @@ class ConsentManagerTest {
         return event;
     }
 
-    static final class RecordingPrompt implements ConsentPrompt {
+    static final class RecordingPrompt {
         final List<Player> opened = new ArrayList<>();
 
-        @Override
-        public void open(Player player, ConsentManager manager) {
+        void open(Player player, ConsentManager manager) {
             opened.add(player);
         }
     }

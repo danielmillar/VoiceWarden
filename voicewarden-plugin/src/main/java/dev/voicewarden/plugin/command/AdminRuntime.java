@@ -4,7 +4,6 @@ import dev.voicewarden.core.audio.AudioPipelineStats;
 import dev.voicewarden.core.discord.DiscordWebhookClient;
 import dev.voicewarden.core.moderation.ModerationEngine;
 import dev.voicewarden.core.storage.StorageProvider;
-import dev.voicewarden.core.wordlist.AhoCorasickMatcher;
 import dev.voicewarden.core.wordlist.RuleMatcher;
 import dev.voicewarden.plugin.consent.ConsentManager;
 import dev.voicewarden.plugin.mute.NativeMuteService;
@@ -18,17 +17,15 @@ import java.util.Optional;
 public interface AdminRuntime {
 
     record StorageStatus(String description, boolean available, int pendingWrites, String lastFailure) {
-
         public StorageStatus {
             Objects.requireNonNull(description, "description");
-            lastFailure = lastFailure == null ? "" : lastFailure;
+            lastFailure = Objects.requireNonNullElse(lastFailure, "");
         }
     }
 
     record ReloadResult(boolean success, String error, List<String> notes) {
-
         public ReloadResult {
-            error = error == null ? "" : error;
+            error = Objects.requireNonNullElse(error, "");
             notes = List.copyOf(notes);
         }
 
@@ -59,11 +56,7 @@ public interface AdminRuntime {
 
     List<String> voiceBackends();
 
-    AhoCorasickMatcher wordlist();
-
-    default RuleMatcher rules() {
-        return RuleMatcher.fromWordlist(wordlist());
-    }
+    RuleMatcher rules();
 
     Duration defaultMuteDuration();
 

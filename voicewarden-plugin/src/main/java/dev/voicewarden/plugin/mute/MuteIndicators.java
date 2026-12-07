@@ -33,12 +33,6 @@ public final class MuteIndicators {
         }
     }
 
-    public void refresh(Player player, MutesConfig.Indicator indicator, String remaining, boolean permanent, float progress) {
-        if (indicator == MutesConfig.Indicator.ACTION_BAR || indicator == MutesConfig.Indicator.BOSS_BAR) {
-            show(player, indicator, remaining, permanent, progress);
-        }
-    }
-
     public void clear(Player player) {
         BossBar bar = bossBars.remove(player.getUniqueId());
         if (bar != null) {
@@ -56,7 +50,7 @@ public final class MuteIndicators {
     }
 
     private void showBossBar(Player player, Component text, float progress) {
-        float clamped = Math.max(0f, Math.min(1f, progress));
+        float clamped = Math.clamp(progress, 0f, 1f);
         BossBar bar = bossBars.computeIfAbsent(player.getUniqueId(),
                 id -> BossBar.bossBar(text, clamped, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS));
         bar.name(text);

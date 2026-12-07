@@ -199,21 +199,19 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
             if (sub.takesPlayer()) {
                 return Replies.matching(current, players.onlinePlayers().stream().map(Player::getName));
             }
-            if (sub == Subcommand.DISCORDTEST) {
-                return Replies.matching(current, Arrays.stream(TestTarget.values()).map(target -> target.name().toLowerCase(Locale.ROOT)));
-            }
-            if (sub == Subcommand.TEST) {
-                return Replies.matching(current, Stream.of("webhook"));
-            }
+            return switch (sub) {
+                case DISCORDTEST -> Replies.matching(current, Arrays.stream(TestTarget.values()).map(t -> t.name().toLowerCase(Locale.ROOT)));
+                case TEST -> Replies.matching(current, Stream.of("webhook"));
+                default -> List.of();
+            };
         }
-        if (args.length == 3 && sub == Subcommand.VCMUTE) {
-            return Replies.matching(current, DURATION_SUGGESTIONS.stream());
-        }
-        if (args.length == 3 && sub == Subcommand.HISTORY) {
-            return Replies.matching(current, HISTORY_SUGGESTIONS.stream());
-        }
-        if (args.length == 3 && sub == Subcommand.CONSENT) {
-            return Replies.matching(current, Stream.of("reset"));
+        if (args.length == 3) {
+            return switch (sub) {
+                case VCMUTE -> Replies.matching(current, DURATION_SUGGESTIONS.stream());
+                case HISTORY -> Replies.matching(current, HISTORY_SUGGESTIONS.stream());
+                case CONSENT -> Replies.matching(current, Stream.of("reset"));
+                default -> List.of();
+            };
         }
         return List.of();
     }
@@ -324,16 +322,11 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         String reason = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)) : DEFAULT_MUTE_REASON;
         String moderator = sender.getName();
         Duration finalDuration = duration;
-        mutes.mutePlayer(player.id(), player.name(), duration, reason, moderator, false).whenComplete((record, error) -> {
+        mutes.mutePlayer(player.id(), player.name(), duration, reason, moderator, false, null).whenComplete((record, error) -> {
             if (error != null) {
                 logger.log(Level.WARNING, "Could not voice-mute " + player.name(), error);
             } else if (record != null) {
-                runtime.discord().sendMute(MuteWebhookPayload.muted(record, null, null, clock.instant()))
-                        .whenComplete((ignored, webhookError) -> {
-                            if (webhookError != null) {
-                                logger.log(Level.WARNING, "Could not send Discord mute webhook for " + player.name(), webhookError);
-                            }
-                        });
+                sendMuteWebhook(MuteWebhookPayload.muted(record, null, null, clock.instant()), "mute", player.name());
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_MUTED, Map.of(
@@ -360,12 +353,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
             if (error != null) {
                 logger.log(Level.WARNING, "Could not unmute " + player.name(), error);
             } else if (Boolean.TRUE.equals(changed)) {
-                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()))
-                        .whenComplete((ignored, webhookError) -> {
-                            if (webhookError != null) {
-                                logger.log(Level.WARNING, "Could not send Discord unmute webhook for " + player.name(), webhookError);
-                            }
-                        });
+                sendMuteWebhook(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()), "unmute", player.name());
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_UNMUTED, Map.of("player", player.name(), "staff", moderator));
@@ -392,15 +380,18 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
             if (error != null) {
                 logger.log(Level.WARNING, "Could not pardon " + player.name(), error);
             } else if (active.isPresent()) {
-                runtime.discord().sendMute(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()))
-                        .whenComplete((ignored, webhookError) -> {
-                            if (webhookError != null) {
-                                logger.log(Level.WARNING, "Could not send Discord pardon webhook for " + player.name(), webhookError);
-                            }
-                        });
+                sendMuteWebhook(MuteWebhookPayload.unmuted(active.get(), moderator, clock.instant()), "pardon", player.name());
             }
         });
         replies.send(sender, MessageKey.MUTE_STAFF_PARDONED, Map.of("player", player.name(), "staff", moderator));
+    }
+
+    private void sendMuteWebhook(MuteWebhookPayload payload, String action, String playerName) {
+        runtime.discord().sendMute(payload).whenComplete((ignored, error) -> {
+            if (error != null) {
+                logger.log(Level.WARNING, "Could not send Discord " + action + " webhook for " + playerName, error);
+            }
+        });
     }
 
     private void history(CommandSender sender, String[] args) {
@@ -530,9 +521,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2 && "reset".equalsIgnoreCase(args[1])) {
             runtime.consent().reset(player.id()).whenComplete((ignored, error) -> {
                 if (error != null) {
-                    Throwable cause = error.getCause() == null ? error : error.getCause();
-                    String reason = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
-                    replies.template(sender, CONSENT_RESET_FAILED, Map.of("player", player.name(), "reason", reason));
+                    replies.template(sender, CONSENT_RESET_FAILED, Map.of("player", player.name(), "reason", errorReason(error)));
                 } else {
                     replies.template(sender, CONSENT_RESET, Map.of("player", player.name()));
                 }
@@ -546,7 +535,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         replies.template(sender, UPDATE_CHECKING, Map.of());
         runtime.updates().check().whenComplete((result, error) -> {
             if (error != null || result == null) {
-                replies.template(sender, UPDATE_FAILED, Map.of("reason", error == null ? "no result" : String.valueOf(error.getMessage())));
+                replies.template(sender, UPDATE_FAILED, Map.of("reason", errorReason(error)));
                 return;
             }
             switch (result.status()) {
@@ -561,8 +550,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         replies.template(sender, UPDATE_STAGING, Map.of());
         runtime.updates().stageUpdate(runtime.updateFolder()).whenComplete((result, error) -> {
             if (error != null || result == null) {
-                replies.template(sender, UPDATE_STAGE_FAILED,
-                        Map.of("reason", error == null ? "no result" : String.valueOf(error.getMessage())));
+                replies.template(sender, UPDATE_STAGE_FAILED, Map.of("reason", errorReason(error)));
                 return;
             }
             switch (result.status()) {
@@ -573,6 +561,14 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
                 case FAILED -> replies.template(sender, UPDATE_STAGE_FAILED, Map.of("reason", result.message()));
             }
         });
+    }
+
+    private static String errorReason(@org.jetbrains.annotations.Nullable Throwable error) {
+        if (error == null) {
+            return "no result";
+        }
+        Throwable cause = error.getCause() == null ? error : error.getCause();
+        return cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
     }
 
     private Optional<KnownPlayer> resolve(CommandSender sender, String input) {

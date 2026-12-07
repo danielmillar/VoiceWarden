@@ -46,7 +46,7 @@ class ShardedAudioPipelineTest {
     void shardsDeterministicallyOntoNamedDaemonWorkers() {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().workerThreads(4).build(), sink)) {
+                TestSignals.audioConfig(500, 15, true, 4, 512, 2048), sink)) {
             assertEquals(4, pipeline.workerCount());
             for (int i = 0; i < 100; i++) {
                 UUID id = UUID.randomUUID();
@@ -110,7 +110,7 @@ class ShardedAudioPipelineTest {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
         UUID player = UUID.randomUUID();
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().silenceThresholdMs(5_000).build(), sink)) {
+                TestSignals.audioConfig(5_000, 15, true, 2, 512, 2048), sink)) {
             submitPcm(pipeline, player, TestSignals.sine(300, 48_000, FRAME_48K * 40, 8_000, 0));
             pipeline.markSpeakingStopped(player);
             AudioPipelineStats stats = awaitStats(pipeline, s -> s.finalUtterancesEmitted() == 1);
@@ -125,7 +125,7 @@ class ShardedAudioPipelineTest {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
         UUID player = UUID.randomUUID();
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().silenceThresholdMs(100).build(), sink)) {
+                TestSignals.audioConfig(100, 15, true, 2, 512, 2048), sink)) {
             submitPcm(pipeline, player, TestSignals.sine(300, 48_000, FRAME_48K * 40, 8_000, 0));
             awaitStats(pipeline, s -> s.finalUtterancesEmitted() == 1);
         }
@@ -153,7 +153,7 @@ class ShardedAudioPipelineTest {
         };
         UUID player = UUID.randomUUID();
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().workerThreads(1).silenceThresholdMs(100).build(), slowFirstChunk)) {
+                TestSignals.audioConfig(100, 15, true, 1, 512, 2048), slowFirstChunk)) {
             submitPcm(pipeline, player, TestSignals.sine(300, 48_000, FRAME_48K * 50, 8_000, 0));
             pipeline.markSpeakingStopped(player);
             AudioPipelineStats stats = awaitStats(pipeline, s -> drained(s) && s.finalUtterancesEmitted() >= 1);
@@ -168,7 +168,7 @@ class ShardedAudioPipelineTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch blocked = new CountDownLatch(1);
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
-        AudioConfig config = AudioConfig.builder().workerThreads(1).workerQueueCapacity(16).framePoolCapacity(64).build();
+        AudioConfig config = TestSignals.audioConfig(500, 15, true, 1, 16, 64);
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(config, sink, () -> new BlockingDecoder(blocked, release))) {
             UUID player = UUID.randomUUID();
             byte[] packet = new byte[FRAME_48K * 2];
@@ -194,7 +194,7 @@ class ShardedAudioPipelineTest {
     void poolExhaustionRejectsWithoutAllocating() throws InterruptedException {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch blocked = new CountDownLatch(1);
-        AudioConfig config = AudioConfig.builder().workerThreads(1).workerQueueCapacity(64).framePoolCapacity(16).build();
+        AudioConfig config = TestSignals.audioConfig(500, 15, true, 1, 64, 16);
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
                 config, new TestSignals.RecordingSink(), () -> new BlockingDecoder(blocked, release))) {
             UUID player = UUID.randomUUID();
@@ -233,7 +233,7 @@ class ShardedAudioPipelineTest {
         TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
         UUID player = UUID.randomUUID();
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().workerThreads(1).build(), sink)) {
+                TestSignals.audioConfig(500, 15, true, 1, 512, 2048), sink)) {
             submitPcm(pipeline, player, TestSignals.sine(300, 48_000, FRAME_48K * 50, 8_000, 0));
             pipeline.removePlayer(player);
             AudioPipelineStats stats = awaitStats(pipeline, s -> drained(s) && s.activeSessions() == 0
@@ -282,7 +282,7 @@ class ShardedAudioPipelineTest {
             }
         };
         try (ShardedAudioPipeline pipeline = new ShardedAudioPipeline(
-                AudioConfig.builder().workerThreads(1).build(), exploding)) {
+                TestSignals.audioConfig(500, 15, true, 1, 512, 2048), exploding)) {
             UUID a = UUID.randomUUID();
             UUID b = UUID.randomUUID();
             submitPcm(pipeline, a, TestSignals.sine(300, 48_000, FRAME_48K * 50, 8_000, 0));
@@ -321,7 +321,7 @@ class ShardedAudioPipelineTest {
             pipeline.markSpeakingStopped(player);
             awaitStats(pipeline, s -> s.finalUtterancesEmitted() == 1 && drained(s));
             long chunks = pipeline.stats().liveChunksEmitted();
-            pipeline.updateConfig(AudioConfig.builder().liveDetection(false).build());
+            pipeline.updateConfig(TestSignals.audioConfig(500, 15, false, 2, 512, 2048));
             submitPcm(pipeline, player, TestSignals.sine(300, 48_000, FRAME_48K * 40, 8_000, 0));
             pipeline.markSpeakingStopped(player);
             AudioPipelineStats stats = awaitStats(pipeline, s -> s.finalUtterancesEmitted() == 2 && drained(s));

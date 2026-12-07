@@ -44,11 +44,6 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
     }
 
     @Override
-    public boolean isAvailable() {
-        return server.getPluginManager().isPluginEnabled(PLUGIN_NAME);
-    }
-
-    @Override
     public void register() {
         active = true;
         if (registeredWithVoicechat) {

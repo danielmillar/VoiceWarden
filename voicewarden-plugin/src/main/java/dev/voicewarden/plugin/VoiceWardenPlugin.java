@@ -23,7 +23,6 @@ import dev.voicewarden.core.moderation.TranscriptBuffer;
 import dev.voicewarden.core.storage.ResilientStorageManager;
 import dev.voicewarden.core.storage.StorageConfig;
 import dev.voicewarden.core.storage.StorageProvider;
-import dev.voicewarden.core.wordlist.AhoCorasickMatcher;
 import dev.voicewarden.core.wordlist.RuleMatcher;
 import dev.voicewarden.core.wordlist.WordlistRegistry;
 import dev.voicewarden.plugin.command.AdminRuntime;
@@ -37,21 +36,18 @@ import dev.voicewarden.plugin.consent.BedrockConsentForms;
 import dev.voicewarden.plugin.consent.ConsentManager;
 import dev.voicewarden.plugin.consent.ConsentMenuListener;
 import dev.voicewarden.plugin.consent.JavaConsentMenu;
-import dev.voicewarden.plugin.mute.BukkitEventDispatcher;
 import dev.voicewarden.plugin.mute.BukkitPlayerDirectory;
 import dev.voicewarden.plugin.mute.MuteMirror;
-import dev.voicewarden.plugin.mute.MutePlayerListener;
 import dev.voicewarden.plugin.mute.NativeMuteService;
 import dev.voicewarden.plugin.mute.StrikeCountCache;
 import dev.voicewarden.plugin.pipeline.ConfigBridges;
 import dev.voicewarden.plugin.pipeline.EngineBinaryExtractor;
-import dev.voicewarden.plugin.pipeline.ModerationQuitListener;
 import dev.voicewarden.plugin.pipeline.PluginFiles;
 import dev.voicewarden.plugin.pipeline.StorageStrikePersistence;
 import dev.voicewarden.plugin.pipeline.VoiceModerationPipeline;
 import dev.voicewarden.plugin.placeholder.PlaceholderExpansionRegistrar;
 import dev.voicewarden.plugin.report.ChestReportMenus;
-import dev.voicewarden.plugin.report.ReportMenuListener;
+import dev.voicewarden.plugin.report.ReportMenuHolder;
 import dev.voicewarden.plugin.report.VoiceReportManager;
 import dev.voicewarden.plugin.scheduler.PaperFoliaScheduler;
 import dev.voicewarden.plugin.scheduler.TaskScheduler;
@@ -60,7 +56,7 @@ import dev.voicewarden.plugin.text.PlaceholderHook;
 import dev.voicewarden.plugin.voice.SpeakerContextTracker;
 import dev.voicewarden.plugin.voice.VoiceAudioSink;
 import dev.voicewarden.plugin.voice.VoiceBackendManager;
-import dev.voicewarden.plugin.voice.VoicePlayerListener;
+import dev.voicewarden.plugin.voice.VoicePacketPolicy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -72,16 +68,27 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.jetbrains.annotations.Nullable;
 
 public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime {
 
@@ -139,17 +146,16 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         config = loaded.config();
         PluginManager pluginManager = getServer().getPluginManager();
 
-        storageConfig = ConfigBridges.storage(config, dataFolder);
+        storageConfig = config.storage().withDataDirectory(dataFolder.resolve(ConfigBridges.DATA_DIRECTORY));
         storage = ResilientStorageManager.create(storageConfig);
         CompletableFuture<Boolean> storageReady = storage.start();
-        discord = new DiscordWebhookClient(discordConfig(config));
+        discord = new DiscordWebhookClient(config.discord().withServerName(config.serverId()));
         wordlist = new WordlistRegistry(loaded.wordlist());
         transcripts = new TranscriptBuffer(Duration.ofSeconds(config.transcripts().retentionSeconds()), config.transcripts().maxLinesPerPlayer());
         recentAudio = new RollingOpusBuffer(Duration.ZERO);
         speakers = new SpeakerContextTracker(transcripts, config.transcripts(), clock);
         messages = new MessageRenderer(loaded.messages(), PlaceholderHook.detect(config.placeholderApiEnabled()));
         players = new BukkitPlayerDirectory(getServer());
-        BukkitEventDispatcher events = new BukkitEventDispatcher(scheduler, pluginManager);
 
         ConsentStore consentStore = new ConsentStore(dataFolder.resolve(PluginFiles.CONSENT_FILE));
         try {
@@ -157,7 +163,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         } catch (IOException e) {
             getLogger().log(Level.WARNING, "Could not read " + PluginFiles.CONSENT_FILE + "; everyone is asked for consent again", e);
         }
-        consent = new ConsentManager(consentStore, config.consent(), scheduler, players, messages, new JavaConsentMenu(messages),
+        consent = new ConsentManager(consentStore, config.consent(), scheduler, players, messages, new JavaConsentMenu(messages)::open,
                 BedrockConsentForms.detect(messages, scheduler), clock, playerId -> {
                     ShardedAudioPipeline current = audio;
                     if (current != null) {
@@ -168,9 +174,9 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
 
         strikeCounts = new StrikeCountCache(
                 (playerId, since) -> storage.countActiveStrikes(playerId, since, config.moderation().networkStrikes()),
-                scheduler::runAsync, clock, config.moderationSettings().window(), StrikeCountCache.DEFAULT_MAX_AGE);
-        mutes = new NativeMuteService(config.mutes(), storage, scheduler, players, messages, events, MuteMirror.detectLuckPerms(),
-                strikeCounts, consent::isMonitoringAllowed, clock, config.serverId(), getLogger());
+                scheduler::runAsync, clock, config.moderation().window(), StrikeCountCache.DEFAULT_MAX_AGE);
+        mutes = new NativeMuteService(config.mutes(), storage, scheduler, players, messages, pluginManager::callEvent,
+                MuteMirror.detectLuckPerms(), strikeCounts, consent::isMonitoringAllowed, clock, config.serverId(), getLogger());
         mutes.start();
         storageReady.thenCompose(ignored -> mutes.loadActiveMutes()).whenComplete((count, error) -> {
             if (error != null) {
@@ -188,7 +194,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         pipeline = new VoiceModerationPipeline(
                 VoiceModerationPipeline.Settings.from(config),
                 new VoiceModerationPipeline.Services(moderation, discord),
-                scheduler, players, messages, wordlist, transcripts, speakers, strikeCounts, mutes, events,
+                scheduler, players, messages, wordlist, transcripts, speakers, strikeCounts, mutes,
                 pluginManager::callEvent, Bukkit::isPrimaryThread,
                 command -> getServer().dispatchCommand(getServer().getConsoleSender(), command),
                 clock, getLogger());
@@ -196,19 +202,18 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         pipeline.bindAudio(audio);
         pipeline.start();
 
-        voice = new VoiceBackendManager(mutes, consent, VoiceAudioSink.of(audio, recentAudio, speakers, clock), ConfigBridges.packetSettings(config),
+        voice = new VoiceBackendManager(mutes, consent, VoiceAudioSink.of(audio, recentAudio, speakers, clock),
+                new VoicePacketPolicy.Settings(config.mutes().block(), config.monitorGroups()),
                 pluginManager::isPluginEnabled, VoiceBackendManager.bukkitAdapters(getServer(), getLogger()), getLogger());
         voice.start(config.voiceBackend());
 
         VoiceWardenProvider.register(mutes);
         getServer().getServicesManager().register(VoiceWardenAPI.class, mutes, this, ServicePriority.Normal);
-        placeholderUnregister = PlaceholderExpansionRegistrar.registerIfPresent(mutes, consent, version());
+        String pluginVersion = getPluginMeta().getVersion();
+        placeholderUnregister = PlaceholderExpansionRegistrar.registerIfPresent(mutes, consent, pluginVersion);
 
-        pluginManager.registerEvents(new MutePlayerListener(mutes), this);
-        pluginManager.registerEvents(new VoicePlayerListener(voice), this);
+        pluginManager.registerEvents(new PluginListeners(), this);
         pluginManager.registerEvents(new ConsentMenuListener(consent), this);
-        pluginManager.registerEvents(new ReportMenuListener(reports), this);
-        pluginManager.registerEvents(new ModerationQuitListener(pipeline), this);
         registerCommands();
 
         scheduler.runAsyncFixedRate(() -> {
@@ -219,7 +224,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         scheduler.runGlobalFixedRate(() -> speakers.refresh(players.onlinePlayers(), scheduler),
                 SpeakerContextTracker.REFRESH_TICKS, SpeakerContextTracker.REFRESH_TICKS);
 
-        updates = new UpdateChecker(UpdateChecker.DEFAULT_RELEASES_URI, version(), UpdateChecker.DEFAULT_TIMEOUT);
+        updates = new UpdateChecker(UpdateChecker.DEFAULT_RELEASES_URI, pluginVersion, UpdateChecker.DEFAULT_TIMEOUT);
         runScheduledUpdateCheck();
         scheduler.runAsyncFixedRate(this::runScheduledUpdateCheck,
                 UpdateChecker.PERIODIC_CHECK_INTERVAL, UpdateChecker.PERIODIC_CHECK_INTERVAL);
@@ -238,38 +243,20 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             VoiceWardenProvider.unregister();
         });
         quietly("unregister placeholders", placeholderUnregister);
-        if (voice != null) {
-            quietly("unhook voice chat", voice::shutdown);
-        }
-        if (audio != null) {
-            quietly("stop the audio pipeline", audio::close);
-        }
-        if (recentAudio != null) {
-            quietly("clear buffered report audio", recentAudio::clearAll);
-        }
-        if (pipeline != null) {
-            quietly("stop the moderation pipeline", pipeline::close);
-        }
+        quietly("unhook voice chat", voice, VoiceBackendManager::shutdown);
+        quietly("stop the audio pipeline", audio, ShardedAudioPipeline::close);
+        quietly("clear buffered report audio", recentAudio, RollingOpusBuffer::clearAll);
+        quietly("stop the moderation pipeline", pipeline, VoiceModerationPipeline::close);
         quietly("stop the speech engine", this::stopEngine);
-        if (mutes != null) {
-            quietly("stop mute tasks", mutes::stop);
-        }
-        if (updates != null) {
-            quietly("stop the update checker", updates::close);
-        }
-        if (scheduler != null) {
-            quietly("cancel scheduled tasks", scheduler::cancelAll);
-        }
+        quietly("stop mute tasks", mutes, NativeMuteService::stop);
+        quietly("stop the update checker", updates, UpdateChecker::close);
+        quietly("cancel scheduled tasks", scheduler, TaskScheduler::cancelAll);
         synchronized (shutdownHooks) {
             shutdownHooks.forEach(hook -> quietly("close a replaced client", hook));
             shutdownHooks.clear();
         }
-        if (discord != null) {
-            quietly("close the Discord client", discord::close);
-        }
-        if (storage != null) {
-            quietly("close storage", storage::close);
-        }
+        quietly("close the Discord client", discord, DiscordWebhookClient::close);
+        quietly("close storage", storage, ResilientStorageManager::close);
     }
 
     @Override
@@ -288,15 +275,12 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 if (fatal.isPresent()) {
                     return ReloadResult.failed(fatal.get());
                 }
-                nextDiscord = discordConfig(loaded.config());
-                nextStorage = ConfigBridges.storage(loaded.config(), dataFolder);
+                nextDiscord = loaded.config().discord().withServerName(loaded.config().serverId());
+                nextStorage = loaded.config().storage().withDataDirectory(dataFolder.resolve(ConfigBridges.DATA_DIRECTORY));
                 nextSettings = VoiceModerationPipeline.Settings.from(loaded.config());
             } catch (IOException | RuntimeException e) {
                 getLogger().log(Level.WARNING, "Reload failed; keeping the previous settings", e);
                 return ReloadResult.failed(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-            }
-            if (shuttingDown) {
-                return ReloadResult.failed("VoiceWarden is shutting down.");
             }
             VoiceWardenConfig previous = config;
             VoiceWardenConfig next = loaded.config();
@@ -318,11 +302,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             pipeline.update(nextSettings, new VoiceModerationPipeline.Services(moderation, discord));
             audio.updateConfig(next.audio());
             mutes.updateConfig(next.mutes());
-            strikeCounts.setWindow(next.moderationSettings().window());
+            strikeCounts.setWindow(next.moderation().window());
             consent.onConfigReload(next.consent(), players.onlinePlayers());
             reports.updateConfig(next.voiceReport());
             speakers.updateConfig(next.transcripts());
-            voice.updateSettings(ConfigBridges.packetSettings(next));
+            voice.updateSettings(new VoicePacketPolicy.Settings(next.mutes().block(), next.monitorGroups()));
             if (previous.voiceBackend() != next.voiceBackend()) {
                 scheduler.runGlobal(() -> voice.start(next.voiceBackend()));
             }
@@ -397,11 +381,6 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     }
 
     @Override
-    public AhoCorasickMatcher wordlist() {
-        return wordlist.current();
-    }
-
-    @Override
     public RuleMatcher rules() {
         return wordlist.matcher();
     }
@@ -465,20 +444,15 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         return consent;
     }
 
-    private DiscordWebhookConfig discordConfig(VoiceWardenConfig source) {
-        return ConfigBridges.discord(source, source.serverId());
-    }
-
     private ModerationEngine buildModeration(VoiceWardenConfig source) {
-        return ConfigBridges.moderation(source,
+        return ModerationEngine.create(source.moderation(), source.muteLadder(), source.commands(),
                 new StorageStrikePersistence(storage, source.serverId(), source.moderation().networkStrikes()));
     }
 
     private static boolean moderationChanged(VoiceWardenConfig previous, VoiceWardenConfig next) {
-        return !previous.moderationSettings().equals(next.moderationSettings())
+        return !previous.moderation().equals(next.moderation())
                 || !previous.muteLadder().equals(next.muteLadder())
                 || !previous.commands().equals(next.commands())
-                || previous.moderation().networkStrikes() != next.moderation().networkStrikes()
                 || !previous.serverId().equals(next.serverId());
     }
 
@@ -507,12 +481,9 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 }
                 Files.createDirectories(ConfigBridges.modelsDirectory(source.engine(), dataFolder));
                 EngineProcessConfig processConfig = ConfigBridges.engineProcess(source, dataFolder, jar, ConfigBridges.engineEndpoint(dataFolder));
+                GenerationBridge bridge = new GenerationBridge(generation);
                 EngineProcessSupervisor next = new EngineProcessSupervisor(
-                        processConfig,
-                        IpcAuthToken.generate(),
-                        generationResultListener(generation),
-                        generationSupervisorListener(generation),
-                        engineLogs());
+                        processConfig, IpcAuthToken.generate(), bridge, bridge, engineLogs());
                 next.start();
                 supervisor = next;
                 getLogger().info("Starting the speech engine (" + source.engine().profile() + ", " + source.engine().threads() + " threads).");
@@ -523,61 +494,88 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         }
     }
 
-    private EngineResultListener generationResultListener(long generation) {
-        return new EngineResultListener() {
-            @Override
-            public void onTranscript(IpcMessage.TranscriptResult result) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onTranscript(result);
-                }
-            }
+    private final class GenerationBridge implements EngineResultListener, EngineSupervisorListener {
+        private final long generation;
 
-            @Override
-            public void onAudioTag(IpcMessage.AudioTagResult result) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onAudioTag(result);
-                }
-            }
+        GenerationBridge(long generation) {
+            this.generation = generation;
+        }
 
-            @Override
-            public void onDisconnected(Throwable cause) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onDisconnected(cause);
-                }
+        private void ifCurrent(Runnable action) {
+            if (!shuttingDown && engineGeneration.get() == generation) {
+                action.run();
             }
-        };
+        }
+
+        @Override
+        public void onTranscript(IpcMessage.TranscriptResult result) {
+            ifCurrent(() -> pipeline.onTranscript(result));
+        }
+
+        @Override
+        public void onAudioTag(IpcMessage.AudioTagResult result) {
+            ifCurrent(() -> pipeline.onAudioTag(result));
+        }
+
+        @Override
+        public void onDisconnected(Throwable cause) {
+            ifCurrent(() -> pipeline.onDisconnected(cause));
+        }
+
+        @Override
+        public void onEngineReady(EngineClient engineClient, long pid) {
+            ifCurrent(() -> pipeline.onEngineReady(engineClient, pid));
+        }
+
+        @Override
+        public void onEngineLost(long pid, String reason) {
+            ifCurrent(() -> pipeline.onEngineLost(pid, reason));
+        }
+
+        @Override
+        public void onRestartScheduled(int restartsInWindow, Duration delay) {
+            ifCurrent(() -> pipeline.onRestartScheduled(restartsInWindow, delay));
+        }
+
+        @Override
+        public void onGaveUp(String reason) {
+            ifCurrent(() -> pipeline.onGaveUp(reason));
+        }
     }
 
-    private EngineSupervisorListener generationSupervisorListener(long generation) {
-        return new EngineSupervisorListener() {
-            @Override
-            public void onEngineReady(EngineClient engineClient, long pid) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onEngineReady(engineClient, pid);
-                }
-            }
+    private final class PluginListeners implements Listener {
 
-            @Override
-            public void onEngineLost(long pid, String reason) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onEngineLost(pid, reason);
-                }
-            }
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onJoin(PlayerJoinEvent event) {
+            mutes.onJoin(event.getPlayer());
+            voice.refreshBypass(event.getPlayer());
+        }
 
-            @Override
-            public void onRestartScheduled(int restartsInWindow, Duration delay) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onRestartScheduled(restartsInWindow, delay);
-                }
-            }
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onQuit(PlayerQuitEvent event) {
+            UUID id = event.getPlayer().getUniqueId();
+            mutes.onQuit(id);
+            voice.forget(id);
+            pipeline.onPlayerQuit(id);
+        }
 
-            @Override
-            public void onGaveUp(String reason) {
-                if (!shuttingDown && engineGeneration.get() == generation) {
-                    pipeline.onGaveUp(reason);
-                }
+        @EventHandler(priority = EventPriority.LOWEST)
+        public void onReportClick(InventoryClickEvent event) {
+            if (!(event.getView().getTopInventory().getHolder(false) instanceof ReportMenuHolder holder)) {
+                return;
             }
-        };
+            event.setCancelled(true);
+            if (event.getWhoClicked() instanceof Player player && event.getRawSlot() < event.getView().getTopInventory().getSize()) {
+                reports.onMenuClick(player, holder, event.getRawSlot());
+            }
+        }
+
+        @EventHandler(priority = EventPriority.LOWEST)
+        public void onReportDrag(InventoryDragEvent event) {
+            if (event.getView().getTopInventory().getHolder(false) instanceof ReportMenuHolder) {
+                event.setCancelled(true);
+            }
+        }
     }
 
     private void stopEngine() {
@@ -619,26 +617,23 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     }
 
     private void registerCommands() {
-        VoiceWardenCommand admin = new VoiceWardenCommand(this, players, messages, scheduler, clock, getLogger());
-        command("voicewarden", admin, admin);
-        VoiceConsentCommand consentCommand = new VoiceConsentCommand(consent, messages, scheduler);
-        command("voiceconsent", consentCommand, consentCommand);
-        ReportVoiceCommand report = new ReportVoiceCommand(reports, mutes::resolveTarget, players, messages, scheduler);
-        command("reportvoice", report, report);
-        ViewReportCommand view = new ViewReportCommand(reports, mutes::resolveTarget, players, messages, scheduler);
-        command("viewreport", view, view);
-        ReportInboxCommand inbox = new ReportInboxCommand(reports, messages, scheduler);
-        command("reportinbox", inbox, inbox);
+        command("voicewarden", new VoiceWardenCommand(this, players, messages, scheduler, clock, getLogger()));
+        command("voiceconsent", new VoiceConsentCommand(consent, messages, scheduler));
+        command("reportvoice", new ReportVoiceCommand(reports, mutes::resolveTarget, players, messages, scheduler));
+        command("viewreport", new ViewReportCommand(reports, mutes::resolveTarget, players, messages, scheduler));
+        command("reportinbox", new ReportInboxCommand(reports, messages, scheduler));
     }
 
-    private void command(String name, CommandExecutor executor, TabCompleter completer) {
+    private <T extends CommandExecutor & TabCompleter> void command(String name, T handler) {
         PluginCommand command = Objects.requireNonNull(getCommand(name), () -> name + " is missing from plugin.yml");
-        command.setExecutor(executor);
-        command.setTabCompleter(completer);
+        command.setExecutor(handler);
+        command.setTabCompleter(handler);
     }
 
-    private String version() {
-        return getPluginMeta().getVersion();
+    private <T> void quietly(String action, @Nullable T target, Consumer<T> task) {
+        if (target != null) {
+            quietly(action, () -> task.accept(target));
+        }
     }
 
     private void quietly(String action, Runnable task) {

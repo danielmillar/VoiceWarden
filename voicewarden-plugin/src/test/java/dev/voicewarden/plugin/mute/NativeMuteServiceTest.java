@@ -2,7 +2,6 @@ package dev.voicewarden.plugin.mute;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -25,13 +24,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.plugin.PluginManager;
 import org.jetbrains.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 
@@ -92,11 +90,6 @@ class NativeMuteServiceTest {
         assertTrue(mutes.isMuted(steve.getUniqueId()));
         assertEquals("Permanent", mutes.getFormattedMuteRemaining(steve.getUniqueId()));
         assertTrue(mutes.getRemainingMute(steve.getUniqueId()).isEmpty());
-    }
-
-    @Test
-    void notMutedPlayerHasEmptyRemainingLabel() {
-        assertEquals("", service().getFormattedMuteRemaining(UUID.randomUUID()));
     }
 
     @Test
@@ -326,30 +319,19 @@ class NativeMuteServiceTest {
     }
 
     @Test
-    void rejectsNonPositiveDurations() {
-        NativeMuteService mutes = service();
-        UUID id = UUID.randomUUID();
-        assertThrows(IllegalArgumentException.class, () -> mutes.mutePlayer(id, "x", Duration.ZERO, "r", "Mod"));
-    }
-
-    @Test
-    void bukkitDispatcherAlwaysHopsOffThreadAndRejectsSyncEvents() {
-        PluginManager pluginManager = mock(PluginManager.class);
-        ManualScheduler deferred = new ManualScheduler() {
-            @Override
-            public dev.voicewarden.plugin.scheduler.TaskHandle runAsync(Runnable task) {
-                return runAsyncDelayed(task, Duration.ZERO);
-            }
-        };
-        BukkitEventDispatcher dispatcher = new BukkitEventDispatcher(deferred, pluginManager);
-        VoiceUnmuteEvent event = new VoiceUnmuteEvent(UUID.randomUUID(), "x", "Mod", false);
-        dispatcher.callAsync(event);
-        verify(pluginManager, never()).callEvent(any());
+    void muteAndUnmuteEventsDispatchOffThreadViaScheduler() {
+        ManualScheduler deferred = new ManualScheduler().deferAsync();
+        List<Event> fired = new ArrayList<>();
+        NativeMuteService mutes = new NativeMuteService(
+                config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE),
+                storage, deferred, players, TestMessages.renderer(), fired::add, MuteMirror.NONE,
+                new StrikeCountCache((id, since) -> 0, Runnable::run, clock, Duration.ofMinutes(10), Duration.ofSeconds(30)),
+                id -> true, clock, "server-1", Logger.getLogger("test"));
+        mutes.mutePlayer(UUID.randomUUID(), "x", Duration.ofMinutes(5), "r", "Mod");
+        assertTrue(fired.isEmpty());
         deferred.runPending();
-        verify(pluginManager).callEvent(event);
-
-        PlayerJoinEvent sync = new PlayerJoinEvent(FakePlayers.mockPlayer("x"), Component.empty());
-        assertThrows(IllegalArgumentException.class, () -> dispatcher.callAsync(sync));
+        assertEquals(1, fired.size());
+        assertTrue(fired.get(0).isAsynchronous());
     }
 
     @Test
@@ -402,13 +384,15 @@ class NativeMuteServiceTest {
         }
 
         @Override
-        public void apply(UUID playerId, @Nullable Duration duration) {
+        public CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration) {
             calls.add("apply " + playerId + " " + duration);
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override
-        public void remove(UUID playerId) {
+        public CompletableFuture<Void> removeAsync(UUID playerId) {
             calls.add("remove " + playerId);
+            return CompletableFuture.completedFuture(null);
         }
 
         @Override

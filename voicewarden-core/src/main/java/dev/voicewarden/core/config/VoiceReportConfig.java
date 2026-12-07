@@ -51,7 +51,7 @@ public record VoiceReportConfig(
         return "VoiceReportConfig[enabled=" + enabled + ", mode=" + mode + ", defaultMinutes=" + defaultMinutes
                 + ", minMinutes=" + minMinutes + ", maxMinutes=" + maxMinutes + ", presetMinutes=" + presetMinutes
                 + ", cooldownSeconds=" + cooldownSeconds + ", maxConcurrentReports=" + maxConcurrentReports
-                + ", staffChatFullTranscript=" + staffChatFullTranscript + ", webhookUrl=" + Redaction.secret(webhookUrl)
+                + ", staffChatFullTranscript=" + staffChatFullTranscript + ", webhookUrl=" + (webhookUrl.isBlank() ? "" : "<redacted>")
                 + ", includeAudio=" + includeAudio + ", audioBufferSeconds=" + audioBufferSeconds + "]";
     }
 }

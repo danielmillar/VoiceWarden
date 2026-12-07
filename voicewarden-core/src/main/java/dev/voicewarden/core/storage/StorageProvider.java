@@ -8,11 +8,11 @@ import java.util.UUID;
 
 public interface StorageProvider extends AutoCloseable {
 
-    void saveMute(VoiceMuteRecord mute);
-
-    default void saveMute(VoiceMuteRecord mute, String category) {
-        saveMute(mute);
+    default void saveMute(VoiceMuteRecord mute) {
+        saveMute(mute, null);
     }
+
+    void saveMute(VoiceMuteRecord mute, String category);
 
     int deactivateActiveMutes(UUID playerId);
 
@@ -22,11 +22,11 @@ public interface StorageProvider extends AutoCloseable {
 
     List<VoiceMuteRecord> findMuteHistory(UUID playerId, int limit);
 
-    int countMutesInWindow(UUID playerId, Instant since, boolean networkWide);
-
-    default int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
-        return countMutesInWindow(playerId, since, networkWide);
+    default int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
+        return countMutesInWindow(playerId, since, networkWide, null);
     }
+
+    int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category);
 
     StrikeRecord recordStrike(StrikeRecord strike);
 
@@ -35,9 +35,7 @@ public interface StorageProvider extends AutoCloseable {
     int pardonStrikes(UUID playerId);
 
     default PardonResult pardonPlayer(UUID playerId) {
-        int strikes = pardonStrikes(playerId);
-        int mutes = deactivateActiveMutes(playerId);
-        return new PardonResult(strikes, mutes);
+        return new PardonResult(pardonStrikes(playerId), deactivateActiveMutes(playerId));
     }
 
     VoiceReportRecord saveReport(VoiceReportRecord report);

@@ -106,7 +106,7 @@ public final class CommentPreservingYamlUpdater {
         }
     }
 
-    static void writeAtomically(Path file, String content) throws IOException {
+    public static void writeAtomically(Path file, String content) throws IOException {
         Path absolute = file.toAbsolutePath();
         Path directory = absolute.getParent();
         Files.createDirectories(directory);
@@ -338,15 +338,12 @@ public final class CommentPreservingYamlUpdater {
                     needsRefresh = false;
                 }
                 int notesBefore = context.notes().size();
-                boolean modifiedBefore = context.isModified();
                 migration.migrate(context);
-                if (context.isModified() && !modifiedBefore) {
+                if (context.isModified()) {
                     needsRefresh = true;
-                } else if (context.isModified()) {
-                    needsRefresh = true;
-                }
-                if (context.isModified() && context.notes().size() == notesBefore) {
-                    context.note("migrated schema from v" + migration.fromVersion() + " to v" + migration.toVersion());
+                    if (context.notes().size() == notesBefore) {
+                        context.note("migrated schema from v" + migration.fromVersion() + " to v" + migration.toVersion());
+                    }
                 }
                 currentVersion = migration.toVersion();
             }

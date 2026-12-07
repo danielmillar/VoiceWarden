@@ -83,7 +83,7 @@ public final class SoundboardRepeatDetector {
         return Optional.of(new AcousticAbuseEvent(
                 playerId,
                 AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT,
-                peakRms(clipCopy),
+                AudioFormat.peakRms16k(clipCopy),
                 0.0,
                 current.activeDurationMs(),
                 clipCopy,
@@ -98,20 +98,5 @@ public final class SoundboardRepeatDetector {
 
     private boolean coolingDown(long nowMs) {
         return lastTriggerMs != NEVER && nowMs - lastTriggerMs < config.cooldownSeconds() * 1000L;
-    }
-
-    private static double peakRms(short[] pcm) {
-        int block = AcousticAbuseDetector.BLOCK_SAMPLES;
-        double peak = 0;
-        for (int pos = 0; pos < pcm.length; pos += block) {
-            int end = Math.min(pcm.length, pos + block);
-            long sumSq = 0;
-            for (int i = pos; i < end; i++) {
-                int s = pcm[i];
-                sumSq += (long) s * s;
-            }
-            peak = Math.max(peak, Math.sqrt((double) sumSq / (end - pos)));
-        }
-        return peak;
     }
 }

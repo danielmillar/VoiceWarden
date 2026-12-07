@@ -106,9 +106,9 @@ abstract class JdbcStorageProvider implements StorageProvider {
         }
     }
 
-    @Override
-    public void saveMute(VoiceMuteRecord mute) {
-        saveMute(mute, null);
+    @FunctionalInterface
+    private interface RowMapper<T> {
+        T map(ResultSet rows) throws SQLException;
     }
 
     @Override
@@ -188,11 +188,6 @@ abstract class JdbcStorageProvider implements StorageProvider {
                 return readMutes(statement);
             }
         });
-    }
-
-    @Override
-    public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide) {
-        return countMutesInWindow(playerId, since, networkWide, null);
     }
 
     @Override
@@ -280,22 +275,16 @@ abstract class JdbcStorageProvider implements StorageProvider {
             try (PreparedStatement statement = prepare(connection,
                     "SELECT " + STRIKE_COLUMNS + " FROM " + STRIKES + " WHERE player_id = ? ORDER BY created_at, id")) {
                 statement.setString(1, playerId.toString());
-                List<StrikeRecord> strikes = new ArrayList<>();
-                try (ResultSet rows = statement.executeQuery()) {
-                    while (rows.next()) {
-                        strikes.add(new StrikeRecord(
-                                rows.getLong("id"),
-                                UUID.fromString(rows.getString("player_id")),
-                                rows.getString("player_name"),
-                                FlagSeverity.valueOf(rows.getString("severity")),
-                                rows.getString("matched_words"),
-                                rows.getString("transcript"),
-                                Instant.ofEpochMilli(rows.getLong("created_at")),
-                                rows.getString("server_id"),
-                                rows.getBoolean("pardoned")));
-                    }
-                }
-                return strikes;
+                return queryList(statement, rows -> new StrikeRecord(
+                        rows.getLong("id"),
+                        UUID.fromString(rows.getString("player_id")),
+                        rows.getString("player_name"),
+                        FlagSeverity.valueOf(rows.getString("severity")),
+                        rows.getString("matched_words"),
+                        rows.getString("transcript"),
+                        Instant.ofEpochMilli(rows.getLong("created_at")),
+                        rows.getString("server_id"),
+                        rows.getBoolean("pardoned")));
             }
         });
     }
@@ -405,43 +394,41 @@ abstract class JdbcStorageProvider implements StorageProvider {
         throw new SQLException("The database did not return a generated id");
     }
 
-    private static List<VoiceMuteRecord> readMutes(PreparedStatement statement) throws SQLException {
-        List<VoiceMuteRecord> mutes = new ArrayList<>();
+    private static <T> List<T> queryList(PreparedStatement statement, RowMapper<T> mapper) throws SQLException {
+        List<T> items = new ArrayList<>();
         try (ResultSet rows = statement.executeQuery()) {
             while (rows.next()) {
-                mutes.add(new VoiceMuteRecord(
-                        UUID.fromString(rows.getString("player_id")),
-                        rows.getString("player_name"),
-                        rows.getString("reason"),
-                        rows.getString("moderator"),
-                        Instant.ofEpochMilli(rows.getLong("created_at")),
-                        readNullableInstant(rows, "expires_at"),
-                        rows.getBoolean("active"),
-                        rows.getString("server_id")));
+                items.add(mapper.map(rows));
             }
         }
-        return mutes;
+        return items;
+    }
+
+    private static List<VoiceMuteRecord> readMutes(PreparedStatement statement) throws SQLException {
+        return queryList(statement, rows -> new VoiceMuteRecord(
+                UUID.fromString(rows.getString("player_id")),
+                rows.getString("player_name"),
+                rows.getString("reason"),
+                rows.getString("moderator"),
+                Instant.ofEpochMilli(rows.getLong("created_at")),
+                readNullableInstant(rows, "expires_at"),
+                rows.getBoolean("active"),
+                rows.getString("server_id")));
     }
 
     private static List<VoiceReportRecord> readReports(PreparedStatement statement) throws SQLException {
-        List<VoiceReportRecord> reports = new ArrayList<>();
-        try (ResultSet rows = statement.executeQuery()) {
-            while (rows.next()) {
-                reports.add(new VoiceReportRecord(
-                        rows.getLong("id"),
-                        UUID.fromString(rows.getString("reporter_id")),
-                        rows.getString("reporter_name"),
-                        UUID.fromString(rows.getString("target_id")),
-                        rows.getString("target_name"),
-                        rows.getInt("window_minutes"),
-                        rows.getString("transcript_snapshot"),
-                        Instant.ofEpochMilli(rows.getLong("created_at")),
-                        rows.getBoolean("reviewed"),
-                        rows.getString("reviewed_by"),
-                        readNullableInstant(rows, "reviewed_at"),
-                        rows.getString("server_id")));
-            }
-        }
-        return reports;
+        return queryList(statement, rows -> new VoiceReportRecord(
+                rows.getLong("id"),
+                UUID.fromString(rows.getString("reporter_id")),
+                rows.getString("reporter_name"),
+                UUID.fromString(rows.getString("target_id")),
+                rows.getString("target_name"),
+                rows.getInt("window_minutes"),
+                rows.getString("transcript_snapshot"),
+                Instant.ofEpochMilli(rows.getLong("created_at")),
+                rows.getBoolean("reviewed"),
+                rows.getString("reviewed_by"),
+                readNullableInstant(rows, "reviewed_at"),
+                rows.getString("server_id")));
     }
 }

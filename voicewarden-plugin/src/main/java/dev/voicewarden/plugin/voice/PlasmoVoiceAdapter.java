@@ -4,7 +4,6 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import org.bukkit.Server;
 import su.plo.voice.api.addon.AddonInitializer;
 import su.plo.voice.api.addon.AddonLoaderScope;
 import su.plo.voice.api.addon.AddonsLoader;
@@ -24,7 +23,6 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
 
     public static final String PLUGIN_NAME = "PlasmoVoice";
 
-    private final Server server;
     private final VoicePacketPolicy policy;
     private final VoiceAudioSink sink;
     private final Logger logger;
@@ -37,26 +35,20 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     @InjectPlasmoVoice
     private PlasmoVoiceServer voiceServer;
 
-    PlasmoVoiceAdapter(Server server, VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger, AddonsLoader addons) {
-        this.server = server;
+    PlasmoVoiceAdapter(VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger, AddonsLoader addons) {
         this.addons = Objects.requireNonNull(addons, "addons");
         this.policy = Objects.requireNonNull(policy, "policy");
         this.sink = Objects.requireNonNull(sink, "sink");
         this.logger = Objects.requireNonNull(logger, "logger");
     }
 
-    static VoiceBackendAdapter create(Server server, VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger) {
-        return new PlasmoVoiceAdapter(server, policy, sink, logger, PlasmoVoiceServer.getAddonsLoader());
+    static VoiceBackendAdapter create(VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger) {
+        return new PlasmoVoiceAdapter(policy, sink, logger, PlasmoVoiceServer.getAddonsLoader());
     }
 
     @Override
     public String name() {
         return "PlasmoVoice";
-    }
-
-    @Override
-    public boolean isAvailable() {
-        return server.getPluginManager().isPluginEnabled(PLUGIN_NAME);
     }
 
     @Override

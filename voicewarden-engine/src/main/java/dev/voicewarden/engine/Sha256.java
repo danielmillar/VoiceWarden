@@ -2,9 +2,10 @@ package dev.voicewarden.engine;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -14,9 +15,7 @@ import java.util.Optional;
 final class Sha256 {
 
     static final String SIDECAR_SUFFIX = ".sha256";
-
     private static final int HEX_LENGTH = 64;
-    private static final int BUFFER = 1 << 16;
 
     private Sha256() {
     }
@@ -30,15 +29,7 @@ final class Sha256 {
     }
 
     static boolean isValidHex(String value) {
-        if (value == null || value.length() != HEX_LENGTH) {
-            return false;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            if (!HexFormat.isHexDigit(value.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
+        return value != null && value.length() == HEX_LENGTH && value.chars().allMatch(HexFormat::isHexDigit);
     }
 
     static String hex(MessageDigest digest) {
@@ -47,12 +38,8 @@ final class Sha256 {
 
     static String of(Path file) throws IOException {
         MessageDigest digest = newDigest();
-        byte[] buffer = new byte[BUFFER];
-        try (InputStream in = Files.newInputStream(file)) {
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                digest.update(buffer, 0, read);
-            }
+        try (InputStream in = new DigestInputStream(Files.newInputStream(file), digest)) {
+            in.transferTo(OutputStream.nullOutputStream());
         }
         return hex(digest);
     }
@@ -65,7 +52,7 @@ final class Sha256 {
         if (!Files.isRegularFile(sidecar)) {
             return Optional.empty();
         }
-        String content = Files.readString(sidecar, StandardCharsets.UTF_8).trim();
+        String content = Files.readString(sidecar).trim();
         String first = content.isEmpty() ? "" : content.split("\\s+", 2)[0].toLowerCase(Locale.ROOT);
         if (!isValidHex(first)) {
             throw new IOException("Checksum file " + sidecar + " must start with a 64 character SHA-256 hex digest");
@@ -74,10 +61,7 @@ final class Sha256 {
     }
 
     static Optional<String> expected(String pinned, Path archive) throws IOException {
-        if (pinned != null) {
-            return Optional.of(pinned);
-        }
-        return readSidecar(sidecarFor(archive));
+        return pinned != null ? Optional.of(pinned) : readSidecar(sidecarFor(archive));
     }
 
     static void verify(String expected, String actual, Path file) throws IOException {

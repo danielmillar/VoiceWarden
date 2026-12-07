@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.jetbrains.annotations.Nullable;
 
 public record TranscriptLine(String time, String text, @Nullable FlagSeverity severity, @Nullable String speaker) {
@@ -67,14 +68,7 @@ public record TranscriptLine(String time, String text, @Nullable FlagSeverity se
     }
 
     public static String toSnapshot(List<TranscriptLine> lines) {
-        StringBuilder out = new StringBuilder();
-        for (TranscriptLine line : lines) {
-            if (!out.isEmpty()) {
-                out.append('\n');
-            }
-            out.append(line.toSnapshotLine());
-        }
-        return out.toString();
+        return lines.stream().map(TranscriptLine::toSnapshotLine).collect(Collectors.joining("\n"));
     }
 
     public static List<TranscriptLine> parseSnapshot(String snapshot) {

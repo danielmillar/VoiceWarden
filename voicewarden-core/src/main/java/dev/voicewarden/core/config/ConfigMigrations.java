@@ -6,11 +6,19 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 
 public final class ConfigMigrations {
 
     private static final Set<String> LEGACY_MIC_SPAM_ACTIONS = Set.of("report", "warn", "mute");
     private static final Duration LEGACY_AUDIO_MUTE_DEFAULT = Duration.ofMinutes(5);
+
+    private record Step(int fromVersion, int toVersion, Consumer<MigrationContext> runner) implements ConfigMigration {
+        @Override
+        public void migrate(MigrationContext context) {
+            runner.accept(context);
+        }
+    }
 
     private record AudioMuteMigration(String path, String categoryKey) {
     }
@@ -22,10 +30,8 @@ public final class ConfigMigrations {
             new AudioMuteMigration("audio.music_spam.sound_effects.mute_duration", "sound_effects"));
 
     private static final List<ConfigMigration> CONFIG = List.of(
-            micSpamActionToEscalation(),
-            audioMuteDurationToLadderOverrides());
-
-    private static final List<ConfigMigration> MESSAGES = List.of();
+            new Step(2, 3, ConfigMigrations::migrateMicSpamAction),
+            new Step(3, 4, ConfigMigrations::migrateAudioMuteDurations));
 
     private ConfigMigrations() {
     }
@@ -35,89 +41,54 @@ public final class ConfigMigrations {
     }
 
     public static List<ConfigMigration> messages() {
-        return MESSAGES;
+        return List.of();
     }
 
-    private static ConfigMigration micSpamActionToEscalation() {
-        return new ConfigMigration() {
-            @Override
-            public int fromVersion() {
-                return 2;
-            }
-
-            @Override
-            public int toVersion() {
-                return 3;
-            }
-
-            @Override
-            public void migrate(MigrationContext context) {
-                String actionPath = "audio.mic_spam.action";
-                String escalationPath = "audio.mic_spam.escalation";
-                if (!context.has(actionPath)) {
-                    return;
-                }
-                Optional<String> rawAction = context.stringValue(actionPath)
-                        .map(value -> value.toLowerCase(Locale.ROOT));
-                if (!context.has(escalationPath) && rawAction.isPresent() && LEGACY_MIC_SPAM_ACTIONS.contains(rawAction.get())) {
-                    context.set(escalationPath, "[" + rawAction.get() + "]");
-                    context.remove(actionPath);
-                    context.note("migrated " + actionPath + " to " + escalationPath + ": [" + rawAction.get() + "]");
-                } else {
-                    context.remove(actionPath);
-                    context.note("removed deprecated " + actionPath);
-                }
-            }
-        };
+    private static void migrateMicSpamAction(MigrationContext context) {
+        String actionPath = "audio.mic_spam.action";
+        String escalationPath = "audio.mic_spam.escalation";
+        if (!context.has(actionPath)) {
+            return;
+        }
+        Optional<String> rawAction = context.stringValue(actionPath).map(v -> v.toLowerCase(Locale.ROOT));
+        if (!context.has(escalationPath) && rawAction.isPresent() && LEGACY_MIC_SPAM_ACTIONS.contains(rawAction.get())) {
+            context.set(escalationPath, "[" + rawAction.get() + "]");
+            context.remove(actionPath);
+            context.note("migrated " + actionPath + " to " + escalationPath + ": [" + rawAction.get() + "]");
+        } else {
+            context.remove(actionPath);
+            context.note("removed deprecated " + actionPath);
+        }
     }
 
-    private static ConfigMigration audioMuteDurationToLadderOverrides() {
-        return new ConfigMigration() {
-            @Override
-            public int fromVersion() {
-                return 3;
+    private static void migrateAudioMuteDurations(MigrationContext context) {
+        for (AudioMuteMigration target : AUDIO_MUTE_MIGRATIONS) {
+            if (!context.has(target.path())) {
+                continue;
             }
-
-            @Override
-            public int toVersion() {
-                return 4;
-            }
-
-            @Override
-            public void migrate(MigrationContext context) {
-                for (AudioMuteMigration target : AUDIO_MUTE_MIGRATIONS) {
-                    if (!context.has(target.path())) {
-                        continue;
-                    }
-                    Optional<String> raw = context.stringValue(target.path());
-                    boolean customized = false;
-                    if (raw.isPresent()) {
-                        try {
-                            Optional<Duration> parsed = DurationParser.parse(raw.get());
-                            customized = parsed.isEmpty() || !parsed.get().equals(LEGACY_AUDIO_MUTE_DEFAULT);
-                        } catch (IllegalArgumentException ignored) {
-                            customized = false;
-                        }
-                    }
-                    String overridePath = "mute_ladder.overrides." + target.categoryKey();
-                    if (customized && !context.has(overridePath)) {
-                        String quoted = quoteYamlString(raw.get());
-                        context.insertBlock("mute_ladder.overrides", target.categoryKey(), List.of(
-                                target.categoryKey() + ":",
-                                "  tiers:",
-                                "    1: " + quoted));
-                        context.remove(target.path());
-                        context.note("moved custom " + target.path() + " (" + raw.get() + ") to " + overridePath);
-                    } else {
-                        context.remove(target.path());
-                        context.note("switched " + target.categoryKey() + " to mute_ladder (removed " + target.path() + ")");
-                    }
+            Optional<String> raw = context.stringValue(target.path());
+            boolean customized = false;
+            if (raw.isPresent()) {
+                try {
+                    Optional<Duration> parsed = DurationParser.parse(raw.get());
+                    customized = parsed.isEmpty() || !parsed.get().equals(LEGACY_AUDIO_MUTE_DEFAULT);
+                } catch (IllegalArgumentException ignored) {
+                    customized = false;
                 }
             }
-        };
-    }
-
-    private static String quoteYamlString(String value) {
-        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+            String overridePath = "mute_ladder.overrides." + target.categoryKey();
+            if (customized && !context.has(overridePath)) {
+                String quoted = "\"" + raw.get().replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+                context.insertBlock("mute_ladder.overrides", target.categoryKey(), List.of(
+                        target.categoryKey() + ":",
+                        "  tiers:",
+                        "    1: " + quoted));
+                context.remove(target.path());
+                context.note("moved custom " + target.path() + " (" + raw.get() + ") to " + overridePath);
+            } else {
+                context.remove(target.path());
+                context.note("switched " + target.categoryKey() + " to mute_ladder (removed " + target.path() + ")");
+            }
+        }
     }
 }

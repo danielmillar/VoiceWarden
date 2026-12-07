@@ -1,11 +1,10 @@
 package dev.voicewarden.core.moderation;
 
+import dev.voicewarden.core.config.CommentPreservingYamlUpdater;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -137,20 +136,7 @@ public final class ConsentStore {
         StringBuilder out = new StringBuilder(HEADER).append('\n');
         snapshot.forEach((id, record) ->
                 out.append(id).append('=').append(record.decision()).append(':').append(record.rulesVersion()).append('\n'));
-        Path absolute = file.toAbsolutePath();
-        Path directory = absolute.getParent();
-        Files.createDirectories(directory);
-        Path temp = Files.createTempFile(directory, absolute.getFileName().toString(), ".tmp");
-        try {
-            Files.writeString(temp, out, StandardCharsets.UTF_8);
-            try {
-                Files.move(temp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
-            }
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        CommentPreservingYamlUpdater.writeAtomically(file, out.toString());
     }
 
     private static Optional<Map.Entry<UUID, ConsentRecord>> parseLine(String line) {

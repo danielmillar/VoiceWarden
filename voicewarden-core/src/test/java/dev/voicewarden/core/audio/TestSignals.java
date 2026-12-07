@@ -9,7 +9,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-final class TestSignals {
+public final class TestSignals {
 
     private TestSignals() {
     }
@@ -136,5 +136,50 @@ final class TestSignals {
         public void reset() {
             resets++;
         }
+    }
+
+    static AudioConfig audioConfig(int silenceMs, int maxUtteranceSec, boolean liveDetection, int workers, int queueCap, int poolCap) {
+        return new AudioConfig(silenceMs, AudioConfig.DEFAULT_MIN_AUDIO_DURATION_MS, maxUtteranceSec, liveDetection,
+                AudioConfig.DEFAULT_LIVE_CHUNK_MS, AudioConfig.DEFAULT_PRE_ROLL_MS, AudioConfig.DEFAULT_VAD_RMS_THRESHOLD,
+                workers, queueCap, poolCap, AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES,
+                MicSpamConfig.defaults(), SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults());
+    }
+
+    public static short[] decodePcm16Mono(byte[] wavBytes) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(wavBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        if (wavBytes.length < WavEncoder.HEADER_BYTES
+                || !new String(wavBytes, 0, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("RIFF")
+                || !new String(wavBytes, 8, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("WAVE")) {
+            throw new IllegalArgumentException("Not a RIFF/WAVE file");
+        }
+        int pos = 12;
+        boolean fmt = false;
+        while (pos + 8 <= wavBytes.length) {
+            String tag = new String(wavBytes, pos, 4, java.nio.charset.StandardCharsets.US_ASCII);
+            int size = buf.getInt(pos + 4);
+            int body = pos + 8;
+            if (size < 0 || body + size > wavBytes.length) {
+                throw new IllegalArgumentException("WAVE chunk overruns file");
+            }
+            if (tag.equals("fmt ")) {
+                if (size < 16 || buf.getShort(body) != 1 || buf.getShort(body + 2) != 1 || buf.getShort(body + 14) != 16) {
+                    throw new IllegalArgumentException("Expected PCM16 mono");
+                }
+                fmt = true;
+            } else if (tag.equals("data")) {
+                if (!fmt) {
+                    throw new IllegalArgumentException("data before fmt");
+                }
+                short[] samples = new short[size / 2];
+                buf.slice(body, size).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples);
+                return samples;
+            }
+            pos = body + size + (size & 1);
+        }
+        throw new IllegalArgumentException("WAVE file has no data chunk");
+    }
+
+    public static int sampleRate(byte[] wavBytes) {
+        return java.nio.ByteBuffer.wrap(wavBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(24);
     }
 }

@@ -123,12 +123,12 @@ public final class AhoCorasickMatcher {
         List<WordMatch> flagged = null;
         SpanList allowSpans = null;
         int state = ROOT;
-        for (int i = 0; i < normalized.length; i++) {
-            state = step(state, normalized.chars[i]);
+        for (int i = 0; i < normalized.length(); i++) {
+            state = step(state, normalized.chars()[i]);
             int output = words[state] != null ? state : outputLinks[state];
             while (output != NONE) {
-                int start = normalized.starts[i - depths[output] + 1];
-                int end = normalized.ends[i];
+                int start = normalized.starts()[i - depths[output] + 1];
+                int end = normalized.ends()[i];
                 if (partialMatch || WordBoundaries.isWholeWord(text, start, end)) {
                     if (allowed[output]) {
                         if (allowSpans == null) {
@@ -187,20 +187,8 @@ public final class AhoCorasickMatcher {
     }
 
     private int transition(int state, char c) {
-        int low = edgeOffsets[state];
-        int high = edgeOffsets[state + 1] - 1;
-        while (low <= high) {
-            int mid = (low + high) >>> 1;
-            char key = edgeChars[mid];
-            if (key < c) {
-                low = mid + 1;
-            } else if (key > c) {
-                high = mid - 1;
-            } else {
-                return edgeTargets[mid];
-            }
-        }
-        return NONE;
+        int hit = Arrays.binarySearch(edgeChars, edgeOffsets[state], edgeOffsets[state + 1], c);
+        return hit >= 0 ? edgeTargets[hit] : NONE;
     }
 
     private void buildLinks(int states) {
