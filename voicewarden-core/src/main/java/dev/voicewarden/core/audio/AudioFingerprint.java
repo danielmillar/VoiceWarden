@@ -7,24 +7,31 @@ public final class AudioFingerprint {
     public static final int FFT_SIZE = 512;
     public static final int HOP_SIZE = 160;
     public static final int MAX_SAMPLES = 8 * AudioFormat.SAMPLE_RATE_16K;
-    private static final int BANDS = 16;
+    private static final int BANDS = 20;
     private static final double FLOOR_RATIO = 1e-4;
-    private static final double MIN_ACTIVE_FRAME_RATIO = 0.08;
-    private static final double MIN_PEAK_FRAME_RMS = 600.0;
-    private static final double MIN_AVERAGE_ACTIVE_RMS = 450.0;
-    private static final double MIN_LENGTH_RATIO = 0.65;
-    private static final int MIN_OVERLAP_FRAMES = 16;
-    private static final int MAX_SLIDE_LAG = 40;
+    private static final double MIN_ACTIVE_FRAME_RATIO = 0.12;
+    private static final double MIN_ACTIVE_GATE_RMS = 300.0;
+    private static final double MIN_PEAK_FRAME_RMS = 1_200.0;
+    private static final double MIN_AVERAGE_ACTIVE_RMS = 850.0;
+    private static final double MIN_ACTIVE_FRAME_DENSITY = 0.50;
+    private static final double MIN_SPECTRAL_SHAPE_RMS = 0.55;
+    private static final double MIN_SPECTRAL_SHAPE_RATIO = 0.10;
+    private static final double MIN_LENGTH_RATIO = 0.78;
+    private static final double MIN_OVERLAP_RATIO = 0.75;
+    private static final int MIN_OVERLAP_FRAMES = 24;
+    private static final int MAX_SLIDE_LAG = 20;
 
     private static final double[] HANN = buildHannWindow();
     private static final int[] BAND_EDGES = buildBandEdges();
 
-    private final float[] features;
+    private final float[] globalFeatures;
+    private final float[] shapeFeatures;
     private final int frameCount;
     private final int activeDurationMs;
 
-    private AudioFingerprint(float[] features, int frameCount, int activeDurationMs) {
-        this.features = features;
+    private AudioFingerprint(float[] globalFeatures, float[] shapeFeatures, int frameCount, int activeDurationMs) {
+        this.globalFeatures = globalFeatures;
+        this.shapeFeatures = shapeFeatures;
         this.frameCount = frameCount;
         this.activeDurationMs = activeDurationMs;
     }
@@ -58,15 +65,17 @@ public final class AudioFingerprint {
             return Optional.empty();
         }
 
-        double activeGate = Math.max(250.0, peakRms * MIN_ACTIVE_FRAME_RATIO);
+        double activeGate = Math.max(MIN_ACTIVE_GATE_RMS, peakRms * MIN_ACTIVE_FRAME_RATIO);
         int firstActive = -1;
         int lastActive = -1;
+        int activeFrames = 0;
         for (int f = 0; f < totalFrames; f++) {
             if (frameRms[f] >= activeGate) {
                 if (firstActive < 0) {
                     firstActive = f;
                 }
                 lastActive = f;
+                activeFrames++;
             }
         }
         if (firstActive < 0) {
@@ -76,6 +85,9 @@ public final class AudioFingerprint {
         int activeCount = lastActive - firstActive + 1;
         int activeDurationMs = (activeCount * HOP_SIZE + (FFT_SIZE - HOP_SIZE)) / AudioFormat.SAMPLES_PER_MS_16K;
         if (activeDurationMs < minClipMs || activeCount < MIN_OVERLAP_FRAMES) {
+            return Optional.empty();
+        }
+        if ((double) activeFrames / activeCount < MIN_ACTIVE_FRAME_DENSITY) {
             return Optional.empty();
         }
 
@@ -118,27 +130,58 @@ public final class AudioFingerprint {
         }
 
         double floor = maxBandEnergy * FLOOR_RATIO;
-        double sum = 0.0;
         for (int i = 0; i < raw.length; i++) {
-            double logVal = Math.log(Math.max(raw[i], floor) / floor);
-            raw[i] = logVal;
-            sum += logVal;
-        }
-        double mean = sum / raw.length;
-        double normSq = 0.0;
-        for (int i = 0; i < raw.length; i++) {
-            raw[i] -= mean;
-            normSq += raw[i] * raw[i];
-        }
-        if (normSq < 1e-6) {
-            return Optional.empty();
+            raw[i] = Math.log(Math.max(raw[i], floor) / floor);
         }
 
-        float[] normalized = new float[raw.length];
-        for (int i = 0; i < raw.length; i++) {
-            normalized[i] = (float) raw[i];
+        double[] smoothed = smoothTemporal(raw, activeCount);
+        double[] bandMean = new double[BANDS];
+        double[] frameMean = new double[activeCount];
+        double totalSum = 0.0;
+        for (int t = 0; t < activeCount; t++) {
+            int base = t * BANDS;
+            double fSum = 0.0;
+            for (int b = 0; b < BANDS; b++) {
+                double v = smoothed[base + b];
+                fSum += v;
+                bandMean[b] += v;
+            }
+            frameMean[t] = fSum / BANDS;
+            totalSum += fSum;
         }
-        return Optional.of(new AudioFingerprint(normalized, activeCount, activeDurationMs));
+        for (int b = 0; b < BANDS; b++) {
+            bandMean[b] /= activeCount;
+        }
+        double globalMean = totalSum / smoothed.length;
+
+        float[] global = new float[smoothed.length];
+        float[] shape = new float[smoothed.length];
+        double globalNormSq = 0.0;
+        double shapeNormSq = 0.0;
+        for (int t = 0; t < activeCount; t++) {
+            int base = t * BANDS;
+            double fm = frameMean[t];
+            for (int b = 0; b < BANDS; b++) {
+                double v = smoothed[base + b];
+                double g = v - globalMean;
+                // Double-centering removes both the static mic/room/vowel spectrum (bandMean)
+                // and pure loudness attack/decay envelopes (frameMean), leaving how the
+                // spectral shape itself evolves over time.
+                double r = v - bandMean[b] - fm + globalMean;
+                global[base + b] = (float) g;
+                shape[base + b] = (float) r;
+                globalNormSq += g * g;
+                shapeNormSq += r * r;
+            }
+        }
+        double globalVar = globalNormSq / smoothed.length;
+        double shapeVar = shapeNormSq / smoothed.length;
+        if (globalVar < 1e-6
+                || Math.sqrt(shapeVar) < MIN_SPECTRAL_SHAPE_RMS
+                || shapeVar / globalVar < MIN_SPECTRAL_SHAPE_RATIO) {
+            return Optional.empty();
+        }
+        return Optional.of(new AudioFingerprint(global, shape, activeCount, activeDurationMs));
     }
 
     public int frameCount() {
@@ -157,11 +200,13 @@ public final class AudioFingerprint {
         if (shorter < MIN_OVERLAP_FRAMES || (double) shorter / longer < MIN_LENGTH_RATIO) {
             return 0.0;
         }
-        int minOverlap = Math.max(MIN_OVERLAP_FRAMES, shorter * 2 / 3);
+        int minOverlap = Math.max(MIN_OVERLAP_FRAMES, (int) Math.ceil(longer * MIN_OVERLAP_RATIO));
         int maxLag = Math.min(MAX_SLIDE_LAG, Math.max(0, longer - minOverlap));
         double best = 0.0;
-        float[] a = features;
-        float[] b = other.features;
+        float[] ag = globalFeatures;
+        float[] bg = other.globalFeatures;
+        float[] as = shapeFeatures;
+        float[] bs = other.shapeFeatures;
         for (int lag = -maxLag; lag <= maxLag; lag++) {
             int startA = Math.max(0, lag);
             int startB = Math.max(0, -lag);
@@ -172,25 +217,55 @@ public final class AudioFingerprint {
             int count = overlap * BANDS;
             int offA = startA * BANDS;
             int offB = startB * BANDS;
-            double dot = 0.0;
-            double normA = 0.0;
-            double normB = 0.0;
+            double gDot = 0.0;
+            double gNormA = 0.0;
+            double gNormB = 0.0;
+            double sDot = 0.0;
+            double sNormA = 0.0;
+            double sNormB = 0.0;
             for (int i = 0; i < count; i++) {
-                double va = a[offA + i];
-                double vb = b[offB + i];
-                dot += va * vb;
-                normA += va * va;
-                normB += vb * vb;
+                double ga = ag[offA + i];
+                double gb = bg[offB + i];
+                gDot += ga * gb;
+                gNormA += ga * ga;
+                gNormB += gb * gb;
+                double sa = as[offA + i];
+                double sb = bs[offB + i];
+                sDot += sa * sb;
+                sNormA += sa * sa;
+                sNormB += sb * sb;
             }
-            double denom = Math.sqrt(normA * normB);
-            if (denom > 1e-6) {
-                double cosine = dot / denom;
-                if (cosine > best) {
-                    best = cosine;
+            double gDenom = Math.sqrt(gNormA * gNormB);
+            double sDenom = Math.sqrt(sNormA * sNormB);
+            if (gDenom > 1e-6 && sDenom > 1e-6) {
+                double combined = Math.min(gDot / gDenom, sDot / sDenom);
+                if (combined > best) {
+                    best = combined;
                 }
             }
         }
         return Math.max(0.0, Math.min(1.0, best));
+    }
+
+    private static double[] smoothTemporal(double[] raw, int frameCount) {
+        if (frameCount < 3) {
+            return raw;
+        }
+        double[] smoothed = new double[raw.length];
+        for (int b = 0; b < BANDS; b++) {
+            smoothed[b] = 0.75 * raw[b] + 0.25 * raw[BANDS + b];
+            int last = (frameCount - 1) * BANDS + b;
+            smoothed[last] = 0.25 * raw[last - BANDS] + 0.75 * raw[last];
+        }
+        for (int t = 1; t < frameCount - 1; t++) {
+            int prev = (t - 1) * BANDS;
+            int cur = t * BANDS;
+            int next = (t + 1) * BANDS;
+            for (int b = 0; b < BANDS; b++) {
+                smoothed[cur + b] = 0.25 * raw[prev + b] + 0.50 * raw[cur + b] + 0.25 * raw[next + b];
+            }
+        }
+        return smoothed;
     }
 
     private static double[] buildHannWindow() {
@@ -204,7 +279,7 @@ public final class AudioFingerprint {
     private static int[] buildBandEdges() {
         int[] edges = new int[BANDS + 1];
         double minHz = 80.0;
-        double maxHz = 4_000.0;
+        double maxHz = 6_000.0;
         double binHz = (double) AudioFormat.SAMPLE_RATE_16K / FFT_SIZE;
         double ratio = Math.pow(maxHz / minHz, 1.0 / BANDS);
         int prev = Math.max(1, (int) Math.round(minHz / binHz));

@@ -199,7 +199,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 pluginManager::callEvent, Bukkit::isPrimaryThread,
                 command -> getServer().dispatchCommand(getServer().getConsoleSender(), command),
                 clock, getLogger());
-        audio = new ShardedAudioPipeline(config.audio(), pipeline);
+        audio = new ShardedAudioPipeline(ConfigBridges.effectiveAudioConfig(config), pipeline);
         pipeline.bindAudio(audio);
         pipeline.start();
 
@@ -329,7 +329,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             }
             config = next;
             pipeline.update(nextSettings, new VoiceModerationPipeline.Services(moderation, discord));
-            audio.updateConfig(next.audio());
+            audio.updateConfig(ConfigBridges.effectiveAudioConfig(next));
             mutes.updateConfig(next.mutes());
             strikeCounts.setWindow(next.moderation().window());
             consent.onConfigReload(next.consent(), players.onlinePlayers());
@@ -699,6 +699,9 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
 
     private EngineLogSink engineLogs() {
         return (stream, pid, line) -> {
+            if (isBenignEngineStderr(stream, line)) {
+                return;
+            }
             if (line.contains(" ERROR ") || line.contains(" WARN ")) {
                 getLogger().warning("[engine] " + line);
             } else if (stream == EngineLogSink.Stream.STDERR && !line.contains(" INFO ") && !line.contains(" DEBUG ")) {
@@ -707,6 +710,16 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 getLogger().info("[engine] " + line);
             }
         };
+    }
+
+    static boolean isBenignEngineStderr(EngineLogSink.Stream stream, String line) {
+        if (stream != EngineLogSink.Stream.STDERR || line == null) {
+            return false;
+        }
+        String trimmed = line.trim();
+        return (trimmed.contains("sherpa-onnx/jni/") && trimmed.endsWith("config:"))
+                || trimmed.startsWith("VadModelConfig(")
+                || trimmed.startsWith("AudioTaggingConfig(");
     }
 
     private void retireLater(Runnable close) {

@@ -239,4 +239,21 @@ class PlayerAudioSessionTest {
         long allocated = TestSignals.allocatedBytes(self) - before;
         assertTrue(allocated < 1024, "session allocated " + allocated + " bytes over 10,000 silent frames");
     }
+
+    @Test
+    void sparseTonesSpanningLongSilenceGapAreDiscardedWhileNormalPausedSpeechIsKept() {
+        PlayerAudioSession session = session(AudioConfig.defaults());
+        feed(session, speech(40));
+        feed(session, silence(400));
+        feed(session, speech(20));
+        feed(session, silence(600));
+        assertTrue(sink.finals.isEmpty(), "60 ms active across 460 ms must not pass 200 ms minimum");
+        assertEquals(1, counters.utterancesDiscardedTooShort.sum());
+
+        feed(session, speech(120));
+        feed(session, silence(120));
+        feed(session, speech(120));
+        feed(session, silence(600));
+        assertEquals(1, sink.finals.size(), "240 ms active speech with a natural 120 ms pause must be emitted");
+    }
 }

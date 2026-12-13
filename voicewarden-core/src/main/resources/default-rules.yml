@@ -55,6 +55,16 @@ allowlist:
   - schwarzenegger
   - shitake
 
+# Optional, empty by default. Maps observed speech-to-text mis-hearings or slang spellings
+# to canonical terms before matching (whole-word boundaries only, single-pass, still respects allowlist/exclude_regex).
+# Example:
+# aliases:
+#   uwu:
+#     - "ooh woo"
+#     - "oo woo"
+#     - "u wu"
+aliases: {}
+
 rules:
   harassment:
     enabled: true

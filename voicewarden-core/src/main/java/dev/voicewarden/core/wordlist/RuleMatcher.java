@@ -3,6 +3,7 @@ package dev.voicewarden.core.wordlist;
 import dev.voicewarden.api.FlagSeverity;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -31,6 +32,7 @@ public final class RuleMatcher {
     private final long regexBudgetNanos;
     private final int activeRuleCount;
     private final int regexPatternCount;
+    private final AliasRewriter aliasRewriter;
 
     private RuleMatcher(
             AhoCorasickMatcher wordlistMatcher,
@@ -40,7 +42,8 @@ public final class RuleMatcher {
             Map<String, List<Pattern>> ruleExcludes,
             long regexBudgetNanos,
             int activeRuleCount,
-            int regexPatternCount) {
+            int regexPatternCount,
+            AliasRewriter aliasRewriter) {
         this.wordlistMatcher = wordlistMatcher;
         this.scopedWordRules = scopedWordRules;
         this.regexRules = regexRules;
@@ -49,6 +52,7 @@ public final class RuleMatcher {
         this.regexBudgetNanos = regexBudgetNanos;
         this.activeRuleCount = activeRuleCount;
         this.regexPatternCount = regexPatternCount;
+        this.aliasRewriter = aliasRewriter;
     }
 
     public static RuleMatcher empty() {
@@ -57,7 +61,7 @@ public final class RuleMatcher {
 
     public static RuleMatcher fromWordlist(AhoCorasickMatcher matcher) {
         return new RuleMatcher(Objects.requireNonNull(matcher, "matcher"), List.of(), List.of(), Map.of(), Map.of(),
-                DEFAULT_REGEX_BUDGET.toNanos(), 0, 0);
+                DEFAULT_REGEX_BUDGET.toNanos(), 0, 0, null);
     }
 
     public static RuleMatcher compile(ParsedWordlist wordlist, WordlistConfig config, ParsedRules rules) {
@@ -149,9 +153,10 @@ public final class RuleMatcher {
             }
         }
         AhoCorasickMatcher unified = AhoCorasickMatcher.compile(new ParsedWordlist(merged, languages, wordlist.warnings()), config);
+        AliasRewriter aliases = AliasRewriter.compile(rules.aliases(), config.caseSensitive());
         return new RuleMatcher(unified, List.copyOf(compiledScopedWords), List.copyOf(compiledRegex),
                 Map.copyOf(scopedAllows), Map.copyOf(scopedExcludes),
-                Math.max(1_000_000L, regexBudget.toNanos()), enabledCount, totalRegex);
+                Math.max(1_000_000L, regexBudget.toNanos()), enabledCount, totalRegex, aliases);
     }
 
     public AhoCorasickMatcher wordlistMatcher() {
@@ -182,10 +187,44 @@ public final class RuleMatcher {
         return regexPatternCount;
     }
 
+    public int aliasCount() {
+        return aliasRewriter == null ? 0 : aliasRewriter.size();
+    }
+
     public WordlistMatchResult match(String text) {
         if (text == null || text.isEmpty()) {
             return WordlistMatchResult.EMPTY;
         }
+        List<WordMatch> combined = matchCore(text);
+        if (aliasRewriter != null) {
+            RewrittenText rewritten = aliasRewriter.rewrite(text);
+            if (rewritten != null) {
+                List<WordMatch> aliasMatches = matchCore(rewritten.text);
+                if (aliasMatches != null && !aliasMatches.isEmpty()) {
+                    if (combined == null) {
+                        combined = new ArrayList<>(aliasMatches.size());
+                    }
+                    for (WordMatch match : aliasMatches) {
+                        int origStart = rewritten.starts[match.startIndex()];
+                        int origEnd = rewritten.ends[match.endIndex() - 1];
+                        WordMatch mapped = new WordMatch(match.word(), match.severity(), match.language(), origStart, origEnd);
+                        if (!isAllowedForSource(text, mapped)
+                                && !isSuppressed(text, mapped.language(), origStart, origEnd)
+                                && !containsSameMatch(combined, mapped)) {
+                            combined.add(mapped);
+                        }
+                    }
+                }
+            }
+        }
+        if (combined == null || combined.isEmpty()) {
+            return WordlistMatchResult.EMPTY;
+        }
+        combined.sort(MATCH_ORDER);
+        return WordlistMatchResult.of(combined);
+    }
+
+    private List<WordMatch> matchCore(String text) {
         WordlistMatchResult direct = wordlistMatcher.match(text);
         List<WordMatch> combined = null;
         if (direct.hasMatches()) {
@@ -242,11 +281,7 @@ public final class RuleMatcher {
                 }
             }
         }
-        if (combined == null || combined.isEmpty()) {
-            return WordlistMatchResult.EMPTY;
-        }
-        combined.sort(MATCH_ORDER);
-        return WordlistMatchResult.of(combined);
+        return combined;
     }
 
     public boolean isSuppressed(String text, String source, int start, int end) {
@@ -502,6 +537,128 @@ public final class RuleMatcher {
     }
 
     private record ApostropheFolded(String text, int[] starts, int[] ends) {
+    }
+
+    private record RewrittenText(String text, int[] starts, int[] ends) {
+    }
+
+    private static final class AliasRewriter {
+        private final Pattern combined;
+        private final Map<String, String> variantToCanonical;
+        private final boolean caseSensitive;
+
+        private AliasRewriter(Pattern combined, Map<String, String> variantToCanonical, boolean caseSensitive) {
+            this.combined = combined;
+            this.variantToCanonical = variantToCanonical;
+            this.caseSensitive = caseSensitive;
+        }
+
+        static AliasRewriter compile(Map<String, List<String>> aliases, boolean caseSensitive) {
+            if (aliases == null || aliases.isEmpty()) {
+                return null;
+            }
+            Map<String, String> map = new HashMap<>();
+            List<String> variants = new ArrayList<>();
+            for (Map.Entry<String, List<String>> entry : aliases.entrySet()) {
+                String canonical = entry.getKey().strip();
+                if (canonical.isEmpty()) {
+                    continue;
+                }
+                for (String rawVariant : entry.getValue()) {
+                    String variant = TextNormalizer.normalizeTerm(rawVariant, caseSensitive);
+                    if (variant.isEmpty() || variant.equals(TextNormalizer.normalizeTerm(canonical, caseSensitive))) {
+                        continue;
+                    }
+                    if (map.putIfAbsent(variant, canonical) == null) {
+                        variants.add(variant);
+                    }
+                }
+            }
+            if (variants.isEmpty()) {
+                return null;
+            }
+            variants.sort(Comparator.comparingInt(String::length).reversed().thenComparing(Comparator.naturalOrder()));
+            StringBuilder regex = new StringBuilder();
+            for (int i = 0; i < variants.size(); i++) {
+                if (i > 0) {
+                    regex.append('|');
+                }
+                String[] words = variants.get(i).split(" ");
+                for (int w = 0; w < words.length; w++) {
+                    if (w > 0) {
+                        regex.append("\\s+");
+                    }
+                    regex.append(Pattern.quote(words[w]));
+                }
+            }
+            int flags = caseSensitive ? 0 : RulesParser.REGEX_FLAGS;
+            return new AliasRewriter(Pattern.compile(regex.toString(), flags), Map.copyOf(map), caseSensitive);
+        }
+
+        int size() {
+            return variantToCanonical.size();
+        }
+
+        RewrittenText rewrite(String text) {
+            Matcher matcher = combined.matcher(text);
+            StringBuilder out = null;
+            int[] starts = null;
+            int[] ends = null;
+            int outLen = 0;
+            int cursor = 0;
+            while (matcher.find()) {
+                int mStart = matcher.start();
+                int mEnd = matcher.end();
+                if (!WordBoundaries.isWholeWord(text, mStart, mEnd)) {
+                    continue;
+                }
+                String normalized = TextNormalizer.normalizeTerm(text.substring(mStart, mEnd), caseSensitive);
+                String canonical = variantToCanonical.get(normalized);
+                if (canonical == null) {
+                    continue;
+                }
+                if (out == null) {
+                    out = new StringBuilder(text.length() + 16);
+                    starts = new int[text.length() + 32];
+                    ends = new int[text.length() + 32];
+                }
+                for (int i = cursor; i < mStart; i++) {
+                    if (outLen == starts.length) {
+                        starts = Arrays.copyOf(starts, starts.length * 2);
+                        ends = Arrays.copyOf(ends, ends.length * 2);
+                    }
+                    out.append(text.charAt(i));
+                    starts[outLen] = i;
+                    ends[outLen] = i + 1;
+                    outLen++;
+                }
+                for (int i = 0; i < canonical.length(); i++) {
+                    if (outLen == starts.length) {
+                        starts = Arrays.copyOf(starts, starts.length * 2);
+                        ends = Arrays.copyOf(ends, ends.length * 2);
+                    }
+                    out.append(canonical.charAt(i));
+                    starts[outLen] = mStart;
+                    ends[outLen] = mEnd;
+                    outLen++;
+                }
+                cursor = mEnd;
+            }
+            if (out == null) {
+                return null;
+            }
+            for (int i = cursor; i < text.length(); i++) {
+                if (outLen == starts.length) {
+                    starts = java.util.Arrays.copyOf(starts, starts.length * 2);
+                    ends = java.util.Arrays.copyOf(ends, ends.length * 2);
+                }
+                out.append(text.charAt(i));
+                starts[outLen] = i;
+                ends[outLen] = i + 1;
+                outLen++;
+            }
+            return new RewrittenText(out.toString(), starts, ends);
+        }
     }
 
     private record CompiledPattern(Pattern pattern, RegexPrefilter prefilter) {

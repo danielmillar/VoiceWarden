@@ -250,4 +250,38 @@ class RuleMatcherTest {
         assertFalse(matcher.match("i'll grief you").hasMatches());
         assertFalse(matcher.match("ill grief you").hasMatches());
     }
+
+    @Test
+    void conservativeOptInSlangAliasesRespectWordBoundariesAllowlistAndExcludes() {
+        assertTrue(RulesParser.parseDefault().aliases().isEmpty(), "bundled rules must ship with no active aliases by default");
+
+        ParsedRules rules = RulesParser.parse("""
+                allowlist:
+                  - "ooh woo safe"
+                aliases:
+                  uwu:
+                    - "ooh woo"
+                    - "oo woo"
+                rules:
+                  slang:
+                    enabled: true
+                    severity: MILD
+                    words:
+                      - uwu
+                    exclude_regex:
+                      - '\\bquoting\\b'
+                """);
+        assertEquals(List.of(), rules.warnings());
+        RuleMatcher matcher = RuleMatcher.compile(ParsedWordlist.EMPTY, WordlistConfig.defaults(), rules);
+        assertEquals(2, matcher.aliasCount());
+
+        WordlistMatchResult hit = matcher.match("he said ooh woo again");
+        assertTrue(hit.hasMatches());
+        assertEquals("uwu", hit.matches().getFirst().word());
+        assertEquals("ooh woo", "he said ooh woo again".substring(
+                hit.matches().getFirst().startIndex(), hit.matches().getFirst().endIndex()));
+
+        assertFalse(matcher.match("fooh wood").hasMatches(), "aliases must require whole-word boundaries");
+        assertFalse(matcher.match("quoting ooh woo in chat").hasMatches(), "aliases must respect exclude_regex");
+    }
 }

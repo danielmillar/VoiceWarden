@@ -227,7 +227,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
                 connected.close();
                 return "supervisor closed";
             }
-            LOG.info("VoiceWarden engine {} connected (pid {}, profile {}); waiting for speech models to load",
+            LOG.debug("VoiceWarden engine {} connected (pid {}, profile {}); waiting for speech models to load",
                     connected.engineVersion(), pid, connected.engineProfile());
             events.onEngineLoading(connected, pid);
             if (!isClosed() && child.isAlive() && connected.isConnected()) {
@@ -253,7 +253,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
             }
         }
         if (!isClosed()) {
-            LOG.warn("VoiceWarden engine (pid {}) lost: {}", pid, reason);
+            LOG.debug("VoiceWarden engine (pid {}) lost: {}", pid, reason);
             events.onEngineLost(pid, reason);
         }
         return reason;
@@ -276,7 +276,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         }
         pump(child, child.getInputStream(), EngineLogSink.Stream.STDOUT);
         pump(child, child.getErrorStream(), EngineLogSink.Stream.STDERR);
-        LOG.info("Launched VoiceWarden engine (pid {}) on {}", child.pid(), config.endpoint());
+        LOG.debug("Launched VoiceWarden engine (pid {}) on {}", child.pid(), config.endpoint());
         if (config.lowerPriority() && IpcEndpoint.isWindows()) {
             lowerWindowsPriority(child.pid());
         }
@@ -376,7 +376,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
             }
             if (!readyReported && promoteToReadyIfAvailable(attemptId, child, connected)) {
                 readyReported = true;
-                LOG.info("VoiceWarden engine {} ready (pid {}, profile {})",
+                LOG.debug("VoiceWarden engine {} ready (pid {}, profile {})",
                         connected.engineVersion(), pid, connected.engineProfile());
                 events.onEngineReady(connected, pid);
             }
@@ -477,7 +477,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         }
         restarts.incrementAndGet();
         Duration delay = backoff(recent);
-        LOG.warn("Restarting VoiceWarden engine in {} ms (restart {} of {} allowed per {} s)",
+        LOG.debug("Restarting VoiceWarden engine in {} ms (restart {} of {} allowed per {} s)",
                 delay.toMillis(), recent, sup.maxRestartsInWindow(), sup.restartWindow().toSeconds());
         events.onRestartScheduled(recent, delay);
         long wakeAt = System.nanoTime() + delay.toNanos();

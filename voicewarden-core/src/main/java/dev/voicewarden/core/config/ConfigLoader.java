@@ -140,7 +140,9 @@ public final class ConfigLoader {
                         reader.integer("engine.silero_vad.min_speech_duration_ms", SileroVadConfig.MIN_DURATION_MS,
                                 SileroVadConfig.MAX_SPEECH_DURATION_MS),
                         reader.integer("engine.silero_vad.min_silence_duration_ms", SileroVadConfig.MIN_DURATION_MS,
-                                SileroVadConfig.MAX_SILENCE_DURATION_MS)));
+                                SileroVadConfig.MAX_SILENCE_DURATION_MS)),
+                reader.bool("engine.double_check.accurate_profile"),
+                reader.enumValue("engine.double_check.min_severity", EngineConfig.DoubleCheckMinSeverity.class));
     }
 
     private static AudioConfig audio(ConfigReader reader) {

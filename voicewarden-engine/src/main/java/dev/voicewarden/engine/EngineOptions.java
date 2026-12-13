@@ -22,7 +22,7 @@ public record EngineOptions(
     public static final String ARG_VAD_MIN_SPEECH_MS = "--vad-min-speech-ms";
 
     public static final String USAGE = """
-            Usage: voicewarden-engine (--ipc-socket <path> | --ipc-port <port>) [--profile ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] [--models-dir <dir>] [--threads <n>] [--workers <n>] [--max-queued <n>] [--no-auto-download] [--no-double-check] [--no-silero-vad] [--vad-threshold <0-1>] [--vad-min-speech-ms <ms>] [--vad-min-silence-ms <ms>] [--no-audio-tagging] [--audio-tagging-model TINY|MINI] [--parent-pid <pid>]
+            Usage: voicewarden-engine (--ipc-socket <path> | --ipc-port <port>) [--profile ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] [--models-dir <dir>] [--threads <n>] [--workers <n>] [--max-queued <n>] [--no-auto-download] [--double-check | --no-double-check] [--no-silero-vad] [--vad-threshold <0-1>] [--vad-min-speech-ms <ms>] [--vad-min-silence-ms <ms>] [--no-audio-tagging] [--audio-tagging-model TINY|MINI] [--parent-pid <pid>]
             The supervisor passes the IPC auth token in VOICEWARDEN_IPC_TOKEN and optionally its PID in VOICEWARDEN_PARENT_PID.""";
 
     public EngineOptions {
@@ -65,7 +65,7 @@ public record EngineOptions(
         int workers = 2;
         int maxQueued = FairTranscriptionScheduler.DEFAULT_MAX_QUEUED_PER_PLAYER_LANE;
         boolean autoDownload = true;
-        boolean noDoubleCheck = false;
+        Boolean doubleCheckOverride = null;
         boolean sileroVad = true;
         float vadThreshold = SileroVadSettings.DEFAULT_THRESHOLD;
         int vadMinSpeechMs = SileroVadSettings.DEFAULT_MIN_SPEECH_MS;
@@ -84,7 +84,8 @@ public record EngineOptions(
                 case "--workers" -> workers = positive(value(args, ++i, arg), arg);
                 case "--max-queued" -> maxQueued = positive(value(args, ++i, arg), arg);
                 case "--no-auto-download" -> autoDownload = false;
-                case "--no-double-check" -> noDoubleCheck = true;
+                case "--double-check" -> doubleCheckOverride = Boolean.TRUE;
+                case "--no-double-check" -> doubleCheckOverride = Boolean.FALSE;
                 case ARG_NO_SILERO_VAD -> sileroVad = false;
                 case "--vad-threshold" -> vadThreshold = parseFloat(value(args, ++i, arg), arg);
                 case ARG_VAD_MIN_SPEECH_MS -> vadMinSpeechMs = positive(value(args, ++i, arg), arg);
@@ -106,7 +107,8 @@ public record EngineOptions(
         IpcEndpoint endpoint = socket != null
                 ? IpcEndpoint.fromEngineArgs(new String[] {IpcEndpoint.ARG_SOCKET, socket})
                 : IpcEndpoint.fromEngineArgs(new String[] {IpcEndpoint.ARG_PORT, port});
-        boolean doubleCheck = !noDoubleCheck && profile.defaultDoubleCheck() && profile.verifier().isPresent();
+        boolean requestedDoubleCheck = doubleCheckOverride != null ? doubleCheckOverride : profile.defaultDoubleCheck();
+        boolean doubleCheck = requestedDoubleCheck && profile.verifier().isPresent();
         return new EngineOptions(endpoint, profile, modelsDir.toAbsolutePath().normalize(), threads, workers, maxQueued,
                 autoDownload, doubleCheck,
                 new SileroVadSettings(sileroVad, vadThreshold, vadMinSpeechMs, vadMinSilenceMs),

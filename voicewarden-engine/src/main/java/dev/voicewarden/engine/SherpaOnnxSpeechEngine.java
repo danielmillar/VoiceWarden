@@ -274,7 +274,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
 
     @Override
     public RecognitionOutput transcribeFinal(UUID playerId, long utteranceId, short[] pcm16k, boolean requestDoubleCheck) {
-        return readLocked(() -> gated(gate, SpeechRecognizerEngine.toFloat(pcm16k), speech -> {
+        return readLocked(() -> gated(gate, tagger, SpeechRecognizerEngine.toFloat(pcm16k), speech -> {
             Decoded primary = online != null ? decodeOnline(speech) : decodeOffline(offline, speech);
             if (!requestDoubleCheck || verifier == null || primary.text().isBlank()) {
                 return RecognitionOutput.unchecked(primary.text(), primary.language());
@@ -291,7 +291,7 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             if (verifier == null) {
                 return VerificationOutput.unchecked(profile.defaultLanguage());
             }
-            return gated(gate, SpeechRecognizerEngine.toFloat(pcm16k), speech -> {
+            return gated(gate, tagger, SpeechRecognizerEngine.toFloat(pcm16k), speech -> {
                 Decoded check = decodeOffline(verifier, speech);
                 return new VerificationOutput(evaluator.evaluate(primaryTranscript, check.text()), check.text(),
                         check.language());
@@ -358,6 +358,11 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
     }
 
     static <T> T gated(SpeechGate gate, float[] samples, Function<float[], T> decode, Supplier<T> noSpeech) {
+        return gated(gate, AudioTagger.NONE, samples, decode, noSpeech);
+    }
+
+    static <T> T gated(
+            SpeechGate gate, AudioTagger tagger, float[] samples, Function<float[], T> decode, Supplier<T> noSpeech) {
         boolean speech;
         try {
             speech = gate.hasSpeech(samples);
@@ -365,7 +370,19 @@ public final class SherpaOnnxSpeechEngine implements SpeechRecognizerEngine {
             LOG.warn("Speech gate {} failed; transcribing the utterance anyway: {}", gate.describe(), e.toString());
             speech = true;
         }
-        return speech ? decode.apply(samples) : noSpeech.get();
+        if (!speech || NonSpeechGuard.isPureToneSequence(samples)) {
+            return noSpeech.get();
+        }
+        if (tagger != null && tagger.isActive()) {
+            try {
+                if (NonSpeechGuard.isConfidentNonSpeech(tagger.tag(samples))) {
+                    return noSpeech.get();
+                }
+            } catch (RuntimeException e) {
+                LOG.warn("Audio tagger {} failed during speech check; transcribing anyway: {}", tagger.describe(), e.toString());
+            }
+        }
+        return decode.apply(samples);
     }
 
     private <T> T readLocked(Supplier<T> work) {

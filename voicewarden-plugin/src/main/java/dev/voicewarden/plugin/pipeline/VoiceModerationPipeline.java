@@ -120,7 +120,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             MicSpamConfig micSpam,
             SoundboardSpamConfig soundboardSpam,
             MusicSpamConfig musicSpam,
-            boolean discordNotifyReportOnly) {
+            boolean discordNotifyReportOnly,
+            boolean liveDetection,
+            FlagSeverity doubleCheckMinSeverity) {
 
         public Settings {
             Objects.requireNonNull(appealUrl, "appealUrl");
@@ -129,11 +131,25 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             Objects.requireNonNull(soundboardSpam, "soundboardSpam");
             Objects.requireNonNull(musicSpam, "musicSpam");
             maxUtteranceSamples = Math.max(1, maxUtteranceSamples);
+            doubleCheckMinSeverity = doubleCheckMinSeverity == null ? FlagSeverity.MILD : doubleCheckMinSeverity;
+        }
+
+        public Settings(
+                boolean doubleCheck,
+                String appealUrl,
+                int maxUtteranceSamples,
+                String serverId,
+                MicSpamConfig micSpam,
+                SoundboardSpamConfig soundboardSpam,
+                MusicSpamConfig musicSpam,
+                boolean discordNotifyReportOnly) {
+            this(doubleCheck, appealUrl, maxUtteranceSamples, serverId, micSpam, soundboardSpam, musicSpam,
+                    discordNotifyReportOnly, true, FlagSeverity.MILD);
         }
 
         public Settings(boolean doubleCheck, String appealUrl, int maxUtteranceSamples, String serverId, MicSpamConfig micSpam) {
             this(doubleCheck, appealUrl, maxUtteranceSamples, serverId, micSpam,
-                    SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults(), false);
+                    SoundboardSpamConfig.defaults(), MusicSpamConfig.defaults(), false, true, FlagSeverity.MILD);
         }
 
         public static Settings from(VoiceWardenConfig config) {
@@ -145,7 +161,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     config.audio().micSpam(),
                     config.audio().soundboardSpam(),
                     config.audio().musicSpam(),
-                    config.discord().notifyReportOnly());
+                    config.discord().notifyReportOnly(),
+                    config.audio().liveDetection() && config.engine().profile().supportsStreaming(),
+                    config.engine().effectiveDoubleCheckMinSeverity());
         }
     }
 
@@ -295,6 +313,14 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
         List<String> words() {
             return matches.stream().map(MatchedWord::word).distinct().toList();
+        }
+
+        FlagSeverity highestSeverity() {
+            FlagSeverity best = FlagSeverity.MILD;
+            for (MatchedWord match : matches) {
+                best = FlagSeverity.highest(best, match.severity());
+            }
+            return best;
         }
 
         Hit withMatches(List<MatchedWord> updated) {
@@ -514,7 +540,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
     @Override
     public void onLiveChunk(LiveAudioChunk chunk) {
-        if (closed) {
+        if (closed || !settings.liveDetection()) {
             return;
         }
         UtteranceKey key = new UtteranceKey(chunk.playerId(), chunk.utteranceId());
@@ -966,7 +992,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private void handleHit(Hit hit) {
-        if (!settings.doubleCheck()) {
+        if (!settings.doubleCheck() || !hit.highestSeverity().isAtLeast(settings.doubleCheckMinSeverity())) {
             adjudicate(hit, ConfirmationState.UNCHECKED);
             return;
         }

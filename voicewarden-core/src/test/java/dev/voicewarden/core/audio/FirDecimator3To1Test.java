@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -48,26 +49,57 @@ class FirDecimator3To1Test {
         assertEquals(total / 3, produced);
     }
 
-    @Test
-    void preservesOneKilohertzPassband() {
-        short[] in = TestSignals.sine(1000, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 0);
+    @ParameterizedTest
+    @ValueSource(ints = {1_000, 3_400, 6_000})
+    void preservesSpeechPassband(int frequencyHz) {
+        short[] in = TestSignals.sine(frequencyHz, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 0);
         short[] out = decimateInFrames(new FirDecimator3To1(), in, FRAME);
         int settle = new FirDecimator3To1().taps();
         double expected = 10_000 / Math.sqrt(2);
         double actual = TestSignals.rms(out, settle, out.length);
-        assertEquals(expected, actual, expected * 0.02, "1 kHz RMS after decimation");
-        double tone = TestSignals.goertzelPower(out, settle, out.length, 1000, AudioFormat.SAMPLE_RATE_16K);
-        assertTrue(tone > 0.98 * actual * actual, "1 kHz should hold the output energy");
+        assertEquals(expected, actual, expected * 0.02, frequencyHz + " Hz RMS after decimation");
+        double tone = TestSignals.goertzelPower(out, settle, out.length, frequencyHz, AudioFormat.SAMPLE_RATE_16K);
+        assertTrue(tone > 0.98 * actual * actual, frequencyHz + " Hz should hold the output energy");
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {12_000, 16_000})
+    @ValueSource(ints = {8_100, 8_500, 12_000, 16_000})
     void rejectsHighFrequencyAliases(int frequencyHz) {
         short[] in = TestSignals.sine(frequencyHz, AudioFormat.SAMPLE_RATE_48K, FRAME * FRAMES, 10_000, 1);
         short[] out = decimateInFrames(new FirDecimator3To1(), in, FRAME);
         int settle = new FirDecimator3To1().taps();
         double attenuationDb = 20 * Math.log10(TestSignals.rms(out, settle, out.length) / TestSignals.rms(in, 0, in.length));
-        assertTrue(attenuationDb < -40, frequencyHz + " Hz alias attenuation was " + attenuationDb + " dB");
+        assertTrue(attenuationDb < -45, frequencyHz + " Hz alias attenuation was " + attenuationDb + " dB");
+    }
+
+    @Test
+    void nearNyquistToneAtEightPointOneKilohertzDoesNotOpenVad() {
+        short[] tone48k = TestSignals.sine(8_100, AudioFormat.SAMPLE_RATE_48K, AudioFormat.SAMPLE_RATE_48K, 10_000, 0);
+        UUID player = UUID.fromString("00000000-0000-0000-0000-000000000099");
+        for (boolean opus : new boolean[] {false, true}) {
+            TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
+            OpusAudioDecoder decoder = opus ? new ConcentusOpusAudioDecoder() : new TestSignals.PassThroughDecoder();
+            PlayerAudioSession session = new PlayerAudioSession(player, AudioConfig.defaults(), decoder, sink);
+            PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
+            long at = 1_000L;
+            if (opus) {
+                for (byte[] packet : TestSignals.encodeOpus(tone48k)) {
+                    frame.fillOpus(player, packet, 0, packet.length, at);
+                    session.onFrame(frame);
+                    at += 20;
+                }
+            } else {
+                for (int pos = 0; pos < tone48k.length; pos += FRAME) {
+                    frame.fillPcm48k(player, tone48k, pos, Math.min(FRAME, tone48k.length - pos), at);
+                    session.onFrame(frame);
+                    at += 20;
+                }
+            }
+            frame.fillSpeakingStopped(player, at);
+            session.onFrame(frame);
+            session.close();
+            assertTrue(sink.finals.isEmpty(), "8.1 kHz alias must not open VAD (opus=" + opus + ")");
+        }
     }
 
     @Test

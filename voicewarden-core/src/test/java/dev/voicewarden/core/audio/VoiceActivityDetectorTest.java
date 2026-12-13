@@ -142,4 +142,45 @@ class VoiceActivityDetectorTest {
         long allocated = TestSignals.allocatedBytes(self) - before;
         assertTrue(allocated < 1024, "VAD allocated " + allocated + " bytes over 10,000 silent frames");
     }
+
+    @Test
+    void adaptiveNoiseFloorRecoversQuietSpeechInCleanRoomWithoutAdmittingNoisyBackground() {
+        VoiceActivityDetector quietRoom = new VoiceActivityDetector(AudioConfig.defaults());
+        Random rng = new Random(19);
+        short[] quietFloor = new short[FRAME];
+        for (int f = 0; f < 10; f++) {
+            for (int i = 0; i < FRAME; i++) {
+                quietFloor[i] = (short) Math.round(rng.nextGaussian() * 8.0);
+            }
+            assertEquals(Decision.SILENCE, quietRoom.process(quietFloor, FRAME));
+        }
+        assertTrue(quietRoom.onsetThreshold() <= 110.0, "expected adapted onset <= 110, got " + quietRoom.onsetThreshold());
+        assertTrue(quietRoom.continuationThreshold() <= 90.0,
+                "expected adapted continuation <= 90, got " + quietRoom.continuationThreshold());
+
+        short[] quietOnset = TestSignals.sine(260, 16_000, FRAME, 190, 0);
+        short[] quieterContinuation = TestSignals.sine(260, 16_000, FRAME, 130, 0);
+        assertEquals(Decision.SILENCE, quietRoom.process(quietOnset, FRAME));
+        assertEquals(Decision.SPEECH_START, quietRoom.process(quietOnset, FRAME));
+        for (int f = 0; f < 10; f++) {
+            assertEquals(Decision.SPEECH, quietRoom.process(quieterContinuation, FRAME));
+            assertTrue(quietRoom.lastFrameActive(), "quiet continuation (~92 RMS) must stay active");
+        }
+
+        double learnedFloor = quietRoom.noiseFloorRms();
+        quietRoom.reset();
+        assertEquals(learnedFloor, quietRoom.noiseFloorRms(), 1e-6, "reset must keep learned per-player noise floor");
+
+        VoiceActivityDetector noisyRoom = new VoiceActivityDetector(AudioConfig.defaults());
+        Random noisyRng = new Random(23);
+        short[] noisyFrame = new short[FRAME];
+        for (int f = 0; f < 200; f++) {
+            for (int i = 0; i < FRAME; i++) {
+                noisyFrame[i] = (short) Math.round(noisyRng.nextGaussian() * 110.0);
+            }
+            assertEquals(Decision.SILENCE, noisyRoom.process(noisyFrame, FRAME),
+                    "110 RMS background noise must not trigger onset");
+        }
+        assertEquals(AudioConfig.DEFAULT_VAD_RMS_THRESHOLD, noisyRoom.onsetThreshold(), 1e-6);
+    }
 }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -315,5 +316,70 @@ class AcousticAbuseDetectorTest {
             out[i] = (i / halfPeriod) % 2 == 0 ? Short.MAX_VALUE : Short.MIN_VALUE;
         }
         return out;
+    }
+
+    @Test
+    void repeatedSevenHundredMillisecondPttReleasesTriggerBurstSpamAcrossPcmAndOpus() {
+        short[] loud700 = TestSignals.sine(300, AudioFormat.SAMPLE_RATE_48K, 700 * AudioFormat.SAMPLES_PER_MS_48K, 26_000, 0);
+        short[] loud840 = TestSignals.sine(300, AudioFormat.SAMPLE_RATE_48K, 840 * AudioFormat.SAMPLES_PER_MS_48K, 26_000, 0);
+
+        for (boolean opus : new boolean[] {false, true}) {
+            TestSignals.RecordingSink sink700 = runPttReleases(loud700, 3, 600, opus);
+            assertEquals(1, sink700.abuse.size(), "700 ms PTT releases (opus=" + opus + "): " + sink700.abuse);
+            assertEquals(AcousticAbuseEvent.Kind.BURST_SPAM, sink700.abuse.getFirst().kind());
+            assertEquals(3, sink700.abuse.getFirst().hitCount());
+
+            TestSignals.RecordingSink sink840 = runPttReleases(loud840, 3, 600, opus);
+            assertEquals(1, sink840.abuse.size(), "840 ms PTT releases (opus=" + opus + "): " + sink840.abuse);
+            assertEquals(AcousticAbuseEvent.Kind.LOUDNESS, sink840.abuse.getFirst().kind());
+        }
+    }
+
+    @Test
+    void constantDcOffsetDoesNotTriggerLoudnessWhileFiftyHertzBassStillDoes() {
+        AcousticAbuseDetector detector = new AcousticAbuseDetector(PLAYER, config(0));
+        short[] dc = new short[1_200 * AudioFormat.SAMPLES_PER_MS_16K];
+        Arrays.fill(dc, (short) 18_000);
+        assertTrue(feed(detector, dc).isEmpty(), "constant +18000 DC offset must not trigger LOUDNESS");
+
+        short[] rail = new short[1_200 * AudioFormat.SAMPLES_PER_MS_16K];
+        Arrays.fill(rail, Short.MAX_VALUE);
+        detector.reset();
+        assertTrue(feed(detector, rail).isEmpty(), "constant +32767 DC rail must not trigger CLIPPING or LOUDNESS");
+
+        detector.reset();
+        List<AcousticAbuseEvent> bass = feed(detector, TestSignals.sine(50, RATE, 1_200 * AudioFormat.SAMPLES_PER_MS_16K, 27_000, 0));
+        assertEquals(1, bass.size(), "50 Hz loud bass must still trigger LOUDNESS");
+        assertEquals(AcousticAbuseEvent.Kind.LOUDNESS, bass.getFirst().kind());
+    }
+
+    private static TestSignals.RecordingSink runPttReleases(short[] clip48k, int repeats, int gapMs, boolean opus) {
+        TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
+        OpusAudioDecoder decoder = opus ? new ConcentusOpusAudioDecoder() : new TestSignals.PassThroughDecoder();
+        PlayerAudioSession session = new PlayerAudioSession(PLAYER, AudioConfig.defaults(), decoder, sink,
+                new AtomicLong()::incrementAndGet, new PipelineCounters());
+        PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
+        long at = 10_000L;
+        for (int r = 0; r < repeats; r++) {
+            if (opus) {
+                for (byte[] packet : TestSignals.encodeOpus(clip48k)) {
+                    frame.fillOpus(PLAYER, packet, 0, packet.length, at);
+                    session.onFrame(frame);
+                    at += FRAME_MS;
+                }
+            } else {
+                for (int pos = 0; pos < clip48k.length; pos += AudioFormat.OPUS_FRAME_20MS_48K) {
+                    int len = Math.min(AudioFormat.OPUS_FRAME_20MS_48K, clip48k.length - pos);
+                    frame.fillPcm48k(PLAYER, clip48k, pos, len, at);
+                    session.onFrame(frame);
+                    at += FRAME_MS;
+                }
+            }
+            frame.fillSpeakingStopped(PLAYER, at);
+            session.onFrame(frame);
+            at += gapMs;
+        }
+        session.close();
+        return sink;
     }
 }

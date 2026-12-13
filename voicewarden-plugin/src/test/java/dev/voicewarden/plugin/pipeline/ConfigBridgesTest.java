@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.voicewarden.api.FlagSeverity;
 import dev.voicewarden.core.config.ConfigFiles;
 import dev.voicewarden.core.config.ConfigLoader;
 import dev.voicewarden.core.config.EngineConfig;
@@ -53,6 +54,17 @@ class ConfigBridgesTest {
         assertEquals(EngineConfig.Profile.ENGLISH_ACCURATE, accurate.engine().profile());
         assertFalse(accurate.engine().doubleCheckActive());
         assertFalse(ConfigBridges.engineRestartNeeded(accurate, accurateOff));
+        assertFalse(ConfigBridges.effectiveAudioConfig(accurate).liveDetection(),
+                "offline ENGLISH_ACCURATE must disable live chunk emission");
+        assertTrue(ConfigBridges.effectiveAudioConfig(defaults).liveDetection(),
+                "streaming ENGLISH must keep live chunk emission");
+
+        VoiceWardenConfig accurateOptIn = config("accurate_profile: false", "accurate_profile: true");
+        assertTrue(accurateOptIn.engine().doubleCheckActive());
+        assertEquals(FlagSeverity.MODERATE, accurateOptIn.engine().effectiveDoubleCheckMinSeverity());
+        assertEquals(FlagSeverity.MILD, defaults.engine().effectiveDoubleCheckMinSeverity());
+        assertTrue(ConfigBridges.engineArgs(accurateOptIn.engine(), null).contains(ConfigBridges.ARG_DOUBLE_CHECK));
+        assertTrue(ConfigBridges.engineRestartNeeded(accurate, accurateOptIn));
     }
 
     @Test

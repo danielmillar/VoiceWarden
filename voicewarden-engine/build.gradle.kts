@@ -140,6 +140,14 @@ val engineExcludes = listOf(
     "META-INF/versions/*/module-info.class",
 )
 
+tasks.processResources {
+    val props = mapOf("version" to project.version.toString())
+    inputs.properties(props)
+    filesMatching("dev/voicewarden/engine/engine-version.properties") {
+        expand(props)
+    }
+}
+
 tasks.shadowJar {
     archiveBaseName.set("voicewarden-engine")
     archiveClassifier.set("all")

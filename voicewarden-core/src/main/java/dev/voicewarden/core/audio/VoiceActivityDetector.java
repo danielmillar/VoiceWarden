@@ -6,6 +6,16 @@ public final class VoiceActivityDetector {
     public static final int MIN_ZERO_CROSSINGS_PER_10MS = 1;
     public static final int MIN_LOUD_SAMPLES_DIVISOR = 16;
 
+    static final double MIN_ONSET_RATIO = 0.45;
+    static final double MIN_CONTINUATION_RATIO = 0.36;
+    static final double UNCALIBRATED_CONTINUATION_RATIO = 0.50;
+    static final double ONSET_NOISE_MULTIPLIER = 3.5;
+    static final double CONTINUATION_NOISE_MULTIPLIER = 2.2;
+    static final int NOISE_CALIBRATION_MS = 120;
+    static final int IN_SPEECH_PAUSE_UPDATE_MS = 60;
+    private static final double NOISE_ALPHA_DOWN = 0.25;
+    private static final double NOISE_ALPHA_UP = 0.02;
+
     public enum Decision {
         SILENCE,
         SPEECH_START,
@@ -17,6 +27,8 @@ public final class VoiceActivityDetector {
     private final int hangoverSamples;
     private final int onsetSamples;
     private final int preRollSamples;
+    private final int noiseCalibrationSamples;
+    private final int inSpeechPauseUpdateSamples;
     private final short[] ring;
     private int ringWrite;
     private int ringFilled;
@@ -26,6 +38,9 @@ public final class VoiceActivityDetector {
     private boolean lastFrameActive;
     private int lastPreRollLength;
     private int lastOnsetLength;
+    private double noiseFloorRms;
+    private int noiseFloorSamples;
+    private boolean noiseFloorInitialized;
 
     public VoiceActivityDetector(AudioConfig config) {
         this(config.vadRmsThreshold(), config.silenceThresholdMs(), config.preRollMs());
@@ -36,6 +51,8 @@ public final class VoiceActivityDetector {
         this.hangoverSamples = Math.max(1, hangoverMs) * AudioFormat.SAMPLES_PER_MS_16K;
         this.onsetSamples = ONSET_CONFIRM_MS * AudioFormat.SAMPLES_PER_MS_16K;
         this.preRollSamples = Math.max(0, preRollMs) * AudioFormat.SAMPLES_PER_MS_16K;
+        this.noiseCalibrationSamples = NOISE_CALIBRATION_MS * AudioFormat.SAMPLES_PER_MS_16K;
+        this.inSpeechPauseUpdateSamples = IN_SPEECH_PAUSE_UPDATE_MS * AudioFormat.SAMPLES_PER_MS_16K;
         this.ring = new short[preRollSamples + onsetSamples + AudioFormat.MAX_FRAME_SAMPLES_16K];
     }
 
@@ -47,7 +64,9 @@ public final class VoiceActivityDetector {
         if (length <= 0) {
             return inSpeech ? Decision.SPEECH : Decision.SILENCE;
         }
-        lastFrameActive = isActive(pcm16k, offset, length, rmsThreshold);
+        double threshold = inSpeech ? continuationThreshold() : onsetThreshold();
+        double acRms = acRms(pcm16k, offset, length);
+        lastFrameActive = acRms >= threshold && isActive(pcm16k, offset, length, threshold);
         writeRing(pcm16k, offset, length);
         if (inSpeech) {
             if (lastFrameActive) {
@@ -55,6 +74,9 @@ public final class VoiceActivityDetector {
                 return Decision.SPEECH;
             }
             silentSamples += length;
+            if (silentSamples >= inSpeechPauseUpdateSamples && acRms < threshold) {
+                updateNoiseFloor(acRms, length);
+            }
             if (silentSamples >= hangoverSamples) {
                 inSpeech = false;
                 silentSamples = 0;
@@ -64,6 +86,9 @@ public final class VoiceActivityDetector {
             return Decision.SPEECH;
         }
         if (!lastFrameActive) {
+            if (acRms < threshold) {
+                updateNoiseFloor(acRms, length);
+            }
             consecutiveActiveSamples = 0;
             return Decision.SILENCE;
         }
@@ -76,6 +101,50 @@ public final class VoiceActivityDetector {
         lastOnsetLength = Math.min(consecutiveActiveSamples, ringFilled);
         lastPreRollLength = Math.min(ringFilled, lastOnsetLength + preRollSamples);
         return Decision.SPEECH_START;
+    }
+
+    double onsetThreshold() {
+        if (noiseFloorSamples < noiseCalibrationSamples) {
+            return rmsThreshold;
+        }
+        return Math.min(rmsThreshold, Math.max(rmsThreshold * MIN_ONSET_RATIO, noiseFloorRms * ONSET_NOISE_MULTIPLIER));
+    }
+
+    double continuationThreshold() {
+        if (noiseFloorSamples < noiseCalibrationSamples) {
+            return rmsThreshold * UNCALIBRATED_CONTINUATION_RATIO;
+        }
+        return Math.min(rmsThreshold,
+                Math.max(rmsThreshold * MIN_CONTINUATION_RATIO, noiseFloorRms * CONTINUATION_NOISE_MULTIPLIER));
+    }
+
+    double noiseFloorRms() {
+        return noiseFloorRms;
+    }
+
+    private void updateNoiseFloor(double acRms, int length) {
+        if (!noiseFloorInitialized) {
+            noiseFloorRms = acRms;
+            noiseFloorInitialized = true;
+        } else {
+            double alpha = acRms < noiseFloorRms ? NOISE_ALPHA_DOWN : NOISE_ALPHA_UP;
+            noiseFloorRms += alpha * (acRms - noiseFloorRms);
+        }
+        noiseFloorSamples = Math.min(noiseCalibrationSamples, noiseFloorSamples + length);
+    }
+
+    private static double acRms(short[] pcm, int offset, int length) {
+        long sum = 0;
+        long sumSquares = 0;
+        int end = offset + length;
+        for (int i = offset; i < end; i++) {
+            int s = pcm[i];
+            sum += s;
+            sumSquares += (long) s * s;
+        }
+        double mean = (double) sum / length;
+        double variance = (double) sumSquares / length - mean * mean;
+        return variance <= 0.0 ? 0.0 : Math.sqrt(variance);
     }
 
     public int preRollLength() {

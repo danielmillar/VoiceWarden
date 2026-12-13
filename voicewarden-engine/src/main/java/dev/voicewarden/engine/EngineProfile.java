@@ -17,6 +17,7 @@ public enum EngineProfile {
                     "1483a4ddd62ea2e892a366262740f4dd5e24fc6effecbdf277c5b2d34600f7f1",
                     ModelKind.OFFLINE_WHISPER,
                     ""),
+            true,
             "en"),
     ENGLISH_ACCURATE(
             ModelArtifact.sherpaRelease(
@@ -24,7 +25,12 @@ public enum EngineProfile {
                     "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
-            null,
+            ModelArtifact.sherpaRelease(
+                    "sherpa-onnx-whisper-distil-small.en",
+                    "1483a4ddd62ea2e892a366262740f4dd5e24fc6effecbdf277c5b2d34600f7f1",
+                    ModelKind.OFFLINE_WHISPER,
+                    ""),
+            false,
             "en"),
     MULTILANG(
             ModelArtifact.sherpaRelease(
@@ -33,6 +39,7 @@ public enum EngineProfile {
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
             null,
+            false,
             "auto"),
     MULTILANG_GLOBAL(
             ModelArtifact.sherpaRelease(
@@ -41,17 +48,20 @@ public enum EngineProfile {
                     ModelKind.OFFLINE_WHISPER,
                     ""),
             null,
+            false,
             "auto");
 
     public static final EngineProfile DEFAULT = ENGLISH_ACCURATE;
 
     private final ModelArtifact primary;
     private final ModelArtifact verifier;
+    private final boolean defaultDoubleCheck;
     private final String defaultLanguage;
 
-    EngineProfile(ModelArtifact primary, ModelArtifact verifier, String defaultLanguage) {
+    EngineProfile(ModelArtifact primary, ModelArtifact verifier, boolean defaultDoubleCheck, String defaultLanguage) {
         this.primary = primary;
         this.verifier = verifier;
+        this.defaultDoubleCheck = defaultDoubleCheck;
         this.defaultLanguage = defaultLanguage;
     }
 
@@ -68,7 +78,7 @@ public enum EngineProfile {
     }
 
     public boolean defaultDoubleCheck() {
-        return verifier != null;
+        return defaultDoubleCheck && verifier != null;
     }
 
     public String defaultLanguage() {
