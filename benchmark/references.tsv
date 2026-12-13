@@ -1,0 +1,19 @@
+recording	source	reference	variants	expected
+5639-40744-0010.flac	test-clean	it is the only amends i ask of you for the wrong you have done me	quiet,noise,echo,dropout	clear
+4507-16021-0050.flac	test-clean	and you belong to that small class who are happy	-	clear
+5142-33396-0057.flac	test-clean	we sunk his ship and men but him we brought to you	-	clear
+1580-141084-0050.flac	test-clean	if mister soames saw them the game was up	quiet	clear
+8463-294828-0026.flac	test-clean	we have a commander who's game for anything	-	clear
+121-121726-0003.flac	test-clean	hay fever a heart trouble caused by falling in love with a grass widow	-	clear
+1995-1837-0009.flac	test-clean	the lagoon had been level with the dykes a week ago and now	noise	clear
+1320-122617-0008.flac	test-clean	the young man is in bondage and much i fear his death is decreed	-	clear
+8131-117016-0035.flac	test-other	colonel they'd kill me i don't know	quiet,noise,echo,dropout	clear
+7902-96595-0017.flac	test-other	i dunno muttered dick and a man can't be sure	quiet	clear
+4852-28330-0008.flac	test-other	mister finney will be some time on deck we cannot be overheard in here	-	clear
+2033-164915-0012.flac	test-other	then the eunuch cried upon the pages saying take him off the ass	noise	clear
+3331-159609-0013.flac	test-other	it was so stupid of me not to guess before	-	clear
+8188-269288-0046.flac	test-other	do you want to kill me don't talk any more	-	clear
+5442-41169-0029.flac	test-other	there's a class instinct too of what one ought and oughtn't to do	-	clear
+3005-163389-0004.flac	test-other	the average man's a coward	-	clear
+En-us-sheet.ogg	commons	sheet	quiet,noise	clear
+En-us-shit.ogg	commons	shit	quiet,noise	flag

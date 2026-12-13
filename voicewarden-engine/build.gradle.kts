@@ -229,3 +229,26 @@ val verifyEngineShadowJar by tasks.registering {
 tasks.named("check") {
     dependsOn(verifyEngineShadowJar)
 }
+
+val speechBenchmark = sourceSets.create("speechBenchmark") {
+    java.srcDir(rootProject.file("benchmark/src"))
+    val coreTests = project(":voicewarden-core").the<SourceSetContainer>()["test"].output
+    compileClasspath += sourceSets["main"].output + coreTests
+    runtimeClasspath += sourceSets["main"].output + coreTests
+}
+configurations[speechBenchmark.implementationConfigurationName].extendsFrom(configurations["implementation"])
+dependencies {
+    testImplementation(speechBenchmark.output)
+    add(speechBenchmark.implementationConfigurationName, libs.concentus)
+    add(speechBenchmark.implementationConfigurationName, libs.snakeyaml)
+    add(speechBenchmark.runtimeOnlyConfigurationName, "com.k2fsa.sherpa.onnx:${currentSherpaNativeArtifact()}:$sherpaVersion@jar")
+}
+
+tasks.register<JavaExec>("benchmarkSpeech") {
+    group = "verification"
+    description = "Score recorded speech through Opus, segmentation, Silero and final recognition."
+    classpath = speechBenchmark.runtimeClasspath
+    mainClass.set("dev.voicewarden.core.audio.SpeechBenchmark")
+    workingDir = rootProject.projectDir
+    args(providers.gradleProperty("profiles").getOrElse("ENGLISH_ACCURATE"))
+}
