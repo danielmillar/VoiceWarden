@@ -4,9 +4,11 @@ import dev.voicewarden.core.ipc.EngineProcessConfig;
 import dev.voicewarden.core.ipc.IpcAuthToken;
 import dev.voicewarden.core.ipc.IpcServerChannel;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -14,7 +16,8 @@ import org.slf4j.LoggerFactory;
 
 public final class VoiceWardenEngineMain {
 
-    public static final String ENGINE_VERSION = "1.1.0";
+    private static final String VERSION_RESOURCE = "engine-version.properties";
+    public static final String ENGINE_VERSION = loadEngineVersion();
     public static final int EXIT_USAGE = 64;
     public static final int EXIT_IO = 74;
     public static final int EXIT_CONFIG = 78;
@@ -22,6 +25,22 @@ public final class VoiceWardenEngineMain {
     private static final Logger LOG = LoggerFactory.getLogger(VoiceWardenEngineMain.class);
 
     private VoiceWardenEngineMain() {
+    }
+
+    private static String loadEngineVersion() {
+        try (InputStream in = VoiceWardenEngineMain.class.getResourceAsStream(VERSION_RESOURCE)) {
+            if (in != null) {
+                Properties props = new Properties();
+                props.load(in);
+                String version = props.getProperty("version", "").trim();
+                if (!version.isEmpty() && !version.contains("${")) {
+                    return version;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        String impl = VoiceWardenEngineMain.class.getPackage().getImplementationVersion();
+        return impl == null || impl.isBlank() ? "unknown" : impl.trim();
     }
 
     public static void main(String[] args) {

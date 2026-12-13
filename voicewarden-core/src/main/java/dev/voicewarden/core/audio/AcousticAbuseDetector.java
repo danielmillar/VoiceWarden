@@ -20,6 +20,7 @@ public final class AcousticAbuseDetector {
     private static final byte CLIPPED = 1;
     private static final byte LOUD = 2;
     private static final int MAX_BURST_GAP_BLOCKS = 3;
+    private static final double DC_BLOCKER_R = 0.995;
     private static final long NEVER = Long.MIN_VALUE;
 
     private record HotBurst(long endMs, int durationMs, double peakRms, double clippingRatio) {
@@ -42,12 +43,15 @@ public final class AcousticAbuseDetector {
     private int blockHead;
     private int blocksFilled;
     private int hotBlocks;
-    private long pendingSumSquares;
+    private double pendingSumSquares;
     private int pendingClipped;
     private int pendingCrossings;
     private boolean pendingPrevPositive;
     private boolean pendingHasPrev;
     private int pendingSamples;
+    private double dcPrevX;
+    private double dcPrevY;
+    private boolean dcInitialized;
     private int harshStreakBlocks;
     private double harshPeakMeanSquare;
     private long harshClipped;
@@ -109,11 +113,19 @@ public final class AcousticAbuseDetector {
         int end = offset + length;
         for (int i = offset; i < end; i++) {
             int sample = pcm16k[i];
-            pendingSumSquares += (long) sample * sample;
+            if (!dcInitialized) {
+                dcPrevX = sample;
+                dcPrevY = 0.0;
+                dcInitialized = true;
+            }
+            double ac = sample - dcPrevX + DC_BLOCKER_R * dcPrevY;
+            dcPrevX = sample;
+            dcPrevY = ac;
+            pendingSumSquares += ac * ac;
             if (Math.abs(sample) >= clipLevel) {
                 pendingClipped++;
             }
-            boolean positive = sample >= 0;
+            boolean positive = ac >= 0.0;
             if (pendingHasPrev && positive != pendingPrevPositive) {
                 pendingCrossings++;
             }
@@ -160,6 +172,9 @@ public final class AcousticAbuseDetector {
     private void resetActiveWindow() {
         clearBlocks();
         clearBurstStreak();
+        dcPrevX = 0.0;
+        dcPrevY = 0.0;
+        dcInitialized = false;
         captureWrite = 0;
         captureFilled = 0;
         lastSeenMs = NEVER;
@@ -170,9 +185,9 @@ public final class AcousticAbuseDetector {
     }
 
     private AcousticAbuseEvent closeBlock(long nowMs) {
-        double meanSquare = (double) pendingSumSquares / BLOCK_SAMPLES;
+        double meanSquare = pendingSumSquares / BLOCK_SAMPLES;
         byte flags = 0;
-        if (pendingClipped >= clippedSamplesPerHotBlock) {
+        if (pendingClipped >= clippedSamplesPerHotBlock && meanSquare >= 1.0) {
             flags |= CLIPPED;
         }
         if (meanSquare >= loudMeanSquare) {
@@ -226,7 +241,7 @@ public final class AcousticAbuseDetector {
     }
 
     private AcousticAbuseEvent finishBurst(long nowMs) {
-        if (burstHotBlocks < burstMinBlocks || burstHotBlocks >= requiredHotBlocks) {
+        if (burstHotBlocks < burstMinBlocks || burstHotBlocks >= windowBlocks) {
             clearBurstStreak();
             return null;
         }

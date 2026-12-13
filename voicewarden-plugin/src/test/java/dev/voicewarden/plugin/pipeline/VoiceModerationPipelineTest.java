@@ -1214,4 +1214,26 @@ class VoiceModerationPipelineTest {
                 ConfirmationState.CONFIRMED, "frell zorblax", "en", 150));
         assertTrue(mutes.isMuted(speakerId), "early final backup must re-verify rejected severe word after partial live confirmation");
     }
+
+    @Test
+    void offlineProfileSkipsLiveChunksAndOptInDoubleCheckVerifiesOnlyConfiguredSeverity() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("accurate_profile: false", "accurate_profile: true");
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+
+        short[] pcm = {1, 2, 3, 4};
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 301L, 0, pcm, false));
+        verify(engine, never()).sendLiveChunk(any());
+
+        pipeline.onFinalUtterance(new FinalUtterance(speakerId, 302L, pcm, 200));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 302L, true, false, false,
+                ConfirmationState.UNCHECKED, "frell", "en", 200));
+        verify(engine, never()).sendVerifyRequest(eq(speakerId), eq(302L), any(), any());
+
+        pipeline.onFinalUtterance(new FinalUtterance(speakerId, 303L, pcm, 200));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 303L, true, false, false,
+                ConfirmationState.UNCHECKED, "zorblax", "en", 200));
+        verify(engine).sendVerifyRequest(speakerId, 303L, "zorblax", pcm);
+    }
 }

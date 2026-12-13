@@ -150,4 +150,30 @@ class EngineOptionsTest {
         assertEquals(VoiceWardenEngineMain.EXIT_CONFIG,
                 VoiceWardenEngineMain.run(new String[] {"--ipc-port", "0"}, Map.of()));
     }
+
+    @Test
+    void engineVersionIsExpandedFromGradleBuild() {
+        assertFalse(VoiceWardenEngineMain.ENGINE_VERSION.isBlank());
+        assertFalse(VoiceWardenEngineMain.ENGINE_VERSION.contains("${"));
+        assertFalse(VoiceWardenEngineMain.ENGINE_VERSION.equals("unknown"));
+    }
+
+    @Test
+    void doubleCheckIsOptInForEnglishAccurateAndDefaultForEnglish() {
+        EngineOptions accurateDefault = EngineOptions.parse(new String[] {
+                "--ipc-port", "0", "--profile", "ENGLISH_ACCURATE"});
+        assertFalse(accurateDefault.doubleCheck());
+
+        EngineOptions accurateOptIn = EngineOptions.parse(new String[] {
+                "--ipc-port", "0", "--profile", "ENGLISH_ACCURATE", "--double-check"});
+        assertTrue(accurateOptIn.doubleCheck());
+
+        EngineOptions englishDefault = EngineOptions.parse(new String[] {
+                "--ipc-port", "0", "--profile", "ENGLISH"});
+        assertTrue(englishDefault.doubleCheck());
+
+        EngineOptions multilangOptIn = EngineOptions.parse(new String[] {
+                "--ipc-port", "0", "--profile", "MULTILANG", "--double-check"});
+        assertFalse(multilangOptIn.doubleCheck(), "profiles without a verifier stay unchecked");
+    }
 }

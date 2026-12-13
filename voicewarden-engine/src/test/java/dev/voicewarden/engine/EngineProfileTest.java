@@ -18,7 +18,8 @@ class EngineProfileTest {
             assertEquals(profile.verifier().isPresent(), plugin.hasDoubleCheckVerifier(),
                     profile + ": EngineConfig.Profile.hasDoubleCheckVerifier must match EngineProfile.verifier(),"
                             + " or the plugin requests verification the engine cannot run and every hit is unconfirmed");
-            assertEquals(profile.defaultDoubleCheck(), profile.verifier().isPresent(), profile.name());
+            assertEquals(profile.defaultDoubleCheck(), plugin.defaultDoubleCheck(), profile.name());
+            assertEquals(profile.streaming(), plugin.supportsStreaming(), profile.name());
         }
     }
 

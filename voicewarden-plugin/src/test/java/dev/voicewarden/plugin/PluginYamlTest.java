@@ -3,6 +3,9 @@ package dev.voicewarden.plugin;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.voicewarden.core.ipc.EngineLogSink;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -28,6 +31,22 @@ class PluginYamlTest {
         assertEquals(PermissionDefault.FALSE, bypass.getDefault());
         Permission admin = permission(description, "voicewarden.admin");
         assertFalse(admin.getChildren().containsKey("voicewarden.bypass"));
+    }
+
+    @Test
+    void benignSherpaOnnxConfigStderrLinesAreFilteredWithoutHidingRealErrors() {
+        assertTrue(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDERR,
+                "/home/runner/work/sherpa-onnx/sherpa-onnx/sherpa-onnx/jni/voice-activity-detector.cc:Java_com_k2fsa_sherpa_onnx_Vad_newFromFile:123 config:"));
+        assertTrue(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDERR,
+                "VadModelConfig(silero_vad=SileroVadModelConfig(model=\"silero_vad.onnx\"))"));
+        assertTrue(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDERR,
+                "/home/runner/work/sherpa-onnx/sherpa-onnx/sherpa-onnx/jni/audio-tagging.cc:Java_com_k2fsa_sherpa_onnx_AudioTagging_newFromFile:96 audio tagging newFromFile config:"));
+        assertTrue(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDERR,
+                "AudioTaggingConfig(model=AudioTaggingModelConfig(...), top_k=10)"));
+        assertFalse(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDERR,
+                "onnxruntime: failed to load model"));
+        assertFalse(VoiceWardenPlugin.isBenignEngineStderr(EngineLogSink.Stream.STDOUT,
+                "VadModelConfig(foo)"));
     }
 
     private static Permission permission(PluginDescriptionFile description, String name) {

@@ -34,8 +34,8 @@ public final class PlayerAudioSession implements AutoCloseable {
     private short[] utterance;
     private int utteranceLength;
     private boolean utteranceOpen;
-    private int voicedStart;
     private int lastActiveEnd;
+    private int activeSamples;
     private int liveEmitted;
     private int tagEmitted;
     private long currentUtteranceId = NO_UTTERANCE;
@@ -207,8 +207,8 @@ public final class PlayerAudioSession implements AutoCloseable {
         openUtterance();
         int preRoll = vad.copyPreRoll(utterance, 0);
         utteranceLength = preRoll;
-        voicedStart = Math.max(0, preRoll - vad.onsetLength());
         lastActiveEnd = preRoll;
+        activeSamples = vad.onsetLength();
         emitLiveChunks();
         emitTagSlices();
         if (utteranceLength == utterance.length) {
@@ -241,6 +241,7 @@ public final class PlayerAudioSession implements AutoCloseable {
             utteranceLength += run;
             if (active) {
                 lastActiveEnd = utteranceLength;
+                activeSamples += run;
             }
             emitLiveChunks();
             emitTagSlices();
@@ -286,7 +287,6 @@ public final class PlayerAudioSession implements AutoCloseable {
             sink.onLiveChunk(new LiveAudioChunk(playerId, currentUtteranceId, liveChunkIndex++, tail, true));
         }
         int voicedEnd = capped ? utteranceLength : lastActiveEnd;
-        int voiced = voicedEnd - voicedStart;
         int end = capped ? utteranceLength : Math.min(utteranceLength, lastActiveEnd + POST_ROLL_SAMPLES_16K);
         if (voicedEnd > 0 && end > tagEmitted && config.musicSpam().taggingRequired()) {
             int tailLength = end - tagEmitted;
@@ -296,12 +296,12 @@ public final class PlayerAudioSession implements AutoCloseable {
                         Math.toIntExact(AudioFormat.durationMs16k(tagTail.length)), tagTail));
             }
         }
-        if (voicedEnd > 0 && voiced >= config.minAudioSamples16k()) {
+        if (voicedEnd > 0 && activeSamples >= config.minAudioSamples16k()) {
             short[] pcm = Arrays.copyOf(utterance, end);
             soundboard.processClip(pcm, lastFrameMs).ifPresent(sink::onAcousticAbuse);
             sink.onFinalUtterance(new FinalUtterance(playerId, currentUtteranceId, pcm, AudioFormat.durationMs16k(end)));
         } else {
-            if (voicedEnd > 0 && voiced >= config.soundboardSpam().minClipMs() * AudioFormat.SAMPLES_PER_MS_16K) {
+            if (voicedEnd > 0 && activeSamples >= config.soundboardSpam().minClipMs() * AudioFormat.SAMPLES_PER_MS_16K) {
                 short[] pcm = Arrays.copyOf(utterance, end);
                 soundboard.processClip(pcm, lastFrameMs).ifPresent(sink::onAcousticAbuse);
             }
@@ -312,8 +312,8 @@ public final class PlayerAudioSession implements AutoCloseable {
 
     private void resetUtteranceBuffer() {
         utteranceLength = 0;
-        voicedStart = 0;
         lastActiveEnd = 0;
+        activeSamples = 0;
         liveEmitted = 0;
         tagEmitted = 0;
         liveChunkIndex = 0;

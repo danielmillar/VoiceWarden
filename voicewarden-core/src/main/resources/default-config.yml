@@ -34,14 +34,19 @@ engine:
   auto_download: true
   # OS scheduling priority for the engine process (0-19). Higher is gentler on the server.
   nice_priority: 10
-  # A second, different model re-checks every hit before anyone is punished.
-  # Only the ENGLISH profile has a verifier. Other profiles ignore this section.
+  # A second, different model re-checks hits before anyone is punished.
+  # On ENGLISH, this runs by default. On ENGLISH_ACCURATE, opt in with accurate_profile: true (+~450 MB RAM).
   double_check:
     # Run the verifier model on every hit.
     enabled: true
     # Hits the verifier rejects are only reported to staff as [unconfirmed].
     # They never warn, mute, add a strike or run commands.
     require_confirmation: true
+    # Opt in to running the Distil-Whisper verifier on ENGLISH_ACCURATE hits (off by default to save RAM).
+    accurate_profile: false
+    # Lowest severity verified: AUTO | MILD | MODERATE | SEVERE.
+    # AUTO verifies all severities (MILD+) on ENGLISH and serious hits (MODERATE+) on ENGLISH_ACCURATE.
+    min_severity: AUTO
   # A small neural voice detector (Silero VAD) skips speech recognition for audio with no speech,
   # such as fan hum or mic bumps. The model (about 0.6 MB) downloads with the others.
   # If it is missing and auto_download is off, every utterance is still checked, just without this filter.

@@ -209,6 +209,12 @@ public final class EngineIpcServer implements AutoCloseable {
 
     private boolean handle(ActiveConnection session, IpcMessage message) {
         IpcConnection connection = session.connection();
+        if (message instanceof IpcMessage.AudioLiveChunk) {
+            SpeechRecognizerEngine attached = engine;
+            if (attached != null && !attached.supportsStreaming()) {
+                return true;
+            }
+        }
         FairTranscriptionScheduler active = scheduler;
         TranscriptionJob job = TranscriptionJob.from(message);
         if (job != null) {

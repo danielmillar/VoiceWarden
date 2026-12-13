@@ -1,5 +1,6 @@
 package dev.voicewarden.plugin.pipeline;
 
+import dev.voicewarden.core.audio.AudioConfig;
 import dev.voicewarden.core.audio.MusicSpamConfig;
 import dev.voicewarden.core.config.EngineConfig;
 import dev.voicewarden.core.config.SileroVadConfig;
@@ -26,6 +27,7 @@ public final class ConfigBridges {
     public static final String ENGINE_JAR = "voicewarden-engine.jar";
     public static final String SOCKET_FILE = "engine.sock";
     public static final String ARG_NO_AUTO_DOWNLOAD = "--no-auto-download";
+    public static final String ARG_DOUBLE_CHECK = "--double-check";
     public static final String ARG_NO_DOUBLE_CHECK = "--no-double-check";
     public static final String ARG_NO_SILERO_VAD = "--no-silero-vad";
     public static final String ARG_VAD_THRESHOLD = "--vad-threshold";
@@ -69,7 +71,11 @@ public final class ConfigBridges {
         if (!engine.autoDownload()) {
             args.add(ARG_NO_AUTO_DOWNLOAD);
         }
-        if (!engine.doubleCheckEnabled()) {
+        if (engine.doubleCheckActive()) {
+            if (!engine.profile().defaultDoubleCheck()) {
+                args.add(ARG_DOUBLE_CHECK);
+            }
+        } else if (!engine.doubleCheckEnabled()) {
             args.add(ARG_NO_DOUBLE_CHECK);
         }
         SileroVadConfig vad = engine.sileroVad();
@@ -89,6 +95,29 @@ public final class ConfigBridges {
             }
         }
         return List.copyOf(args);
+    }
+
+    public static AudioConfig effectiveAudioConfig(VoiceWardenConfig config) {
+        Objects.requireNonNull(config, "config");
+        AudioConfig audio = config.audio();
+        if (!audio.liveDetection() || config.engine().profile().supportsStreaming()) {
+            return audio;
+        }
+        return new AudioConfig(
+                audio.silenceThresholdMs(),
+                audio.minAudioDurationMs(),
+                audio.maxUtteranceSeconds(),
+                false,
+                audio.liveChunkMs(),
+                audio.preRollMs(),
+                audio.vadRmsThreshold(),
+                audio.workerThreads(),
+                audio.workerQueueCapacity(),
+                audio.framePoolCapacity(),
+                audio.maxOpusFrameBytes(),
+                audio.micSpam(),
+                audio.soundboardSpam(),
+                audio.musicSpam());
     }
 
     public static Path modelsDirectory(EngineConfig engine, Path dataFolder) {

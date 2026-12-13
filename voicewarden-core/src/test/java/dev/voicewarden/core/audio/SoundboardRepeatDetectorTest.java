@@ -173,4 +173,256 @@ class SoundboardRepeatDetectorTest {
         assertEquals(AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, sink.abuse.getFirst().kind());
         assertEquals(3, sink.abuse.getFirst().hitCount());
     }
+
+    private static short[] coloredRoomNoiseBurst(int ms, double scale, long seed) {
+        short[] out = new short[ms * AudioFormat.SAMPLES_PER_MS_16K];
+        Random rng = new Random(seed);
+        double lp = 0.0;
+        for (int i = 0; i < out.length; i++) {
+            double t = (double) i / RATE;
+            lp = 0.90 * lp + 0.10 * rng.nextGaussian();
+            double hum = 0.18 * Math.sin(2.0 * Math.PI * 60.0 * t) + 0.10 * Math.sin(2.0 * Math.PI * 120.0 * t);
+            double env = Math.min(1.0, (double) i / 800.0) * Math.min(1.0, (double) (out.length - i) / 800.0);
+            out[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(scale * env * (lp * 2.4 + hum))));
+        }
+        return out;
+    }
+
+    private static short[] spokenBeep(int ms, double basePitch, double f2Hz, double scale, long seed) {
+        short[] out = new short[ms * AudioFormat.SAMPLES_PER_MS_16K];
+        Random rng = new Random(seed);
+        double phase = 0.0;
+        double f2Phase = 0.0;
+        for (int i = 0; i < out.length; i++) {
+            double t = (double) i / RATE;
+            double frac = (double) i / out.length;
+            double pitch = basePitch * (1.0 + 0.03 * Math.sin(2.0 * Math.PI * 1.4 * t + seed) - 0.04 * frac);
+            phase += 2.0 * Math.PI * pitch / RATE;
+            f2Phase += 2.0 * Math.PI * f2Hz / RATE;
+            double env;
+            double sample;
+            if (frac < 0.08) {
+                env = frac / 0.08;
+                sample = 0.6 * Math.sin(phase) + 0.25 * rng.nextGaussian();
+            } else if (frac > 0.88) {
+                env = (1.0 - frac) / 0.12;
+                sample = 0.35 * rng.nextGaussian();
+            } else {
+                env = 0.92 + 0.08 * Math.sin(Math.PI * frac);
+                sample = Math.sin(phase) + 0.45 * Math.sin(2.0 * phase) + 0.35 * Math.sin(f2Phase)
+                        + 0.06 * rng.nextGaussian();
+            }
+            out[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(scale * env * sample / 1.8)));
+        }
+        return out;
+    }
+
+    private static short[] keyboardClicksOverRoomTone(int ms, long seed) {
+        short[] out = coloredRoomNoiseBurst(ms, 900.0, seed);
+        Random rng = new Random(seed ^ 0x51a7L);
+        int[] clicks = new int[] {
+                (int) (0.06 * ms) * AudioFormat.SAMPLES_PER_MS_16K,
+                (int) (0.86 * ms) * AudioFormat.SAMPLES_PER_MS_16K
+        };
+        for (int pos : clicks) {
+            for (int k = 0; k < 320 && pos + k < out.length; k++) {
+                double decay = Math.exp(-k / 45.0);
+                double click = 7_500.0 * decay * (rng.nextGaussian() * 0.7 + Math.sin(2.0 * Math.PI * 1_900.0 * k / RATE));
+                out[pos + k] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, out[pos + k] + Math.round(click)));
+            }
+        }
+        return out;
+    }
+
+    private static short[] breathBurst(int ms, double scale, long seed) {
+        short[] out = new short[ms * AudioFormat.SAMPLES_PER_MS_16K];
+        Random rng = new Random(seed);
+        double lp = 0.0;
+        double prev = 0.0;
+        for (int i = 0; i < out.length; i++) {
+            double white = rng.nextGaussian();
+            lp = 0.72 * lp + 0.28 * white;
+            double bp = lp - 0.85 * prev;
+            prev = lp;
+            double env = Math.sin(Math.PI * i / out.length);
+            out[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(scale * env * bp * 3.2)));
+        }
+        return out;
+    }
+
+    private static short[] shortChimeSoundboardClip(int ms, double scale) {
+        short[] out = new short[ms * AudioFormat.SAMPLES_PER_MS_16K];
+        for (int i = 0; i < out.length; i++) {
+            double t = (double) i / RATE;
+            double noteHz = t < (ms / 2000.0) ? 784.0 : 1_174.66;
+            double localT = t < (ms / 2000.0) ? t : t - (ms / 2000.0);
+            double env = Math.min(1.0, localT * 60.0) * Math.exp(-3.2 * localT);
+            double sample = Math.sin(2.0 * Math.PI * noteHz * t)
+                    + 0.40 * Math.sin(2.0 * Math.PI * (noteHz * 2.0) * t)
+                    + 0.20 * Math.sin(2.0 * Math.PI * (noteHz * 3.0) * t);
+            out[i] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, Math.round(scale * env * sample / 1.6)));
+        }
+        return out;
+    }
+
+    @Test
+    void repeatedShortSoundboardChimeThroughOpusStillTriggers() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        short[] play1 = roundTripOpus(shortChimeSoundboardClip(550, 7_500), 160);
+        short[] play2 = roundTripOpus(shortChimeSoundboardClip(550, 6_000), 520);
+        short[] play3 = roundTripOpus(shortChimeSoundboardClip(550, 8_500), 290);
+
+        assertTrue(detector.processClip(play1, 10_000L).isEmpty());
+        assertTrue(detector.processClip(play2, 18_000L).isEmpty());
+        AcousticAbuseEvent event = detector.processClip(play3, 26_000L).orElseThrow();
+        assertEquals(AcousticAbuseEvent.Kind.SOUNDBOARD_REPEAT, event.kind());
+        assertEquals(3, event.hitCount());
+    }
+
+    @Test
+    void repeatedColoredBackgroundNoiseAndRoomHumDoNotTrigger() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        for (int i = 0; i < 6; i++) {
+            short[] clip = roundTripOpus(coloredRoomNoiseBurst(600 + (i % 2) * 80, 3_500.0, 100L + i), 150 + i * 40);
+            assertTrue(detector.processClip(clip, 10_000L + i * 4_000L).isEmpty(),
+                    "colored background noise false-positived on burst " + i);
+        }
+    }
+
+    @Test
+    void repeatedSpokenBeepInHumanVoiceDoesNotTrigger() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        int[] durations = {520, 610, 560, 640, 580};
+        double[] pitches = {142.0, 149.0, 138.0, 146.0, 141.0};
+        double[] f2s = {2_250.0, 2_340.0, 2_180.0, 2_290.0, 2_210.0};
+        for (int i = 0; i < durations.length; i++) {
+            short[] clip = roundTripOpus(spokenBeep(durations[i], pitches[i], f2s[i], 7_000.0, 200L + i), 120 + i * 60);
+            assertTrue(detector.processClip(clip, 10_000L + i * 3_500L).isEmpty(),
+                    "spoken 'BEEP' false-positived on repeat " + i);
+        }
+    }
+
+    @Test
+    void repeatedBreathBurstsAndKeyboardClicksDoNotTrigger() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        for (int i = 0; i < 5; i++) {
+            short[] breath = roundTripOpus(breathBurst(580, 3_200.0, 300L + i), 140);
+            assertTrue(detector.processClip(breath, 10_000L + i * 3_000L).isEmpty(),
+                    "breath burst false-positived on repeat " + i);
+        }
+        SoundboardRepeatDetector keyboardDetector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        for (int i = 0; i < 5; i++) {
+            short[] clicks = roundTripOpus(keyboardClicksOverRoomTone(620, 400L + i), 140);
+            assertTrue(keyboardDetector.processClip(clicks, 10_000L + i * 3_000L).isEmpty(),
+                    "keyboard clicks false-positived on repeat " + i);
+        }
+    }
+
+    @Test
+    void repeatedSameHumanWordWithNaturalTimingVariationDoesNotTrigger() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        double[] pitches = {155.0, 162.0, 149.0, 158.0, 152.0};
+        double[] speeds = {1.00, 1.12, 0.92, 1.07, 0.96};
+        int[] durations = {620, 560, 680, 590, 650};
+        for (int i = 0; i < pitches.length; i++) {
+            short[] word = roundTripOpus(humanWord(durations[i], pitches[i], speeds[i], 500L + i), 180 + i * 30);
+            assertTrue(detector.processClip(word, 10_000L + i * 4_000L).isEmpty(),
+                    "repeated human word false-positived on repeat " + i);
+        }
+    }
+
+    @Test
+    void repeatedTightSpokenBeepWithNearIdenticalDurationAndPitchDoesNotTrigger() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        int[] durations = {550, 565, 540, 560, 555};
+        double[] pitches = {145.0, 148.0, 143.0, 146.5, 144.5};
+        double[] f2s = {2_250.0, 2_270.0, 2_230.0, 2_260.0, 2_240.0};
+        for (int i = 0; i < durations.length; i++) {
+            short[] clip = roundTripOpus(spokenBeep(durations[i], pitches[i], f2s[i], 7_500.0, 700L + i), 180 + i * 25);
+            assertTrue(detector.processClip(clip, 10_000L + i * 2_500L).isEmpty(),
+                    "tight spoken 'BEEP' false-positived on repeat " + i);
+        }
+    }
+
+    @Test
+    void soundboardClipMixedWithMildRoomNoiseStillTriggers() {
+        SoundboardRepeatDetector detector = new SoundboardRepeatDetector(PLAYER, SoundboardSpamConfig.defaults());
+        for (int i = 0; i < 3; i++) {
+            short[] clip = soundboardMemeClip(850, 7_500 + i * 600);
+            short[] noise = coloredRoomNoiseBurst(850, 650.0, 900L + i);
+            for (int s = 0; s < clip.length; s++) {
+                clip[s] = (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, clip[s] + noise[s]));
+            }
+            short[] encoded = roundTripOpus(clip, 150 + i * 220);
+            var event = detector.processClip(encoded, 10_000L + i * 8_000L);
+            if (i < 2) {
+                assertTrue(event.isEmpty());
+            } else {
+                assertTrue(event.isPresent(), "noisy soundboard clip failed to trigger on 3rd play");
+                assertEquals(3, event.get().hitCount());
+            }
+        }
+    }
+
+    @Test
+    void wideSeparationMarginBetweenRealSoundboardsAndFalsePositiveSources() {
+        AudioFingerprint memeA = AudioFingerprint.compute(roundTripOpus(soundboardMemeClip(900, 7_000), 120), 350).orElseThrow();
+        AudioFingerprint memeB = AudioFingerprint.compute(roundTripOpus(soundboardMemeClip(900, 9_500), 740), 350).orElseThrow();
+        double memeSim = memeA.similarity(memeB);
+        assertTrue(memeSim >= 0.88, "expected meme similarity >= 0.88, got " + memeSim);
+
+        AudioFingerprint boomA = AudioFingerprint.compute(roundTripOpus(vineBoomClip(800, 8_000), 200), 350).orElseThrow();
+        AudioFingerprint boomB = AudioFingerprint.compute(roundTripOpus(vineBoomClip(800, 7_200), 600), 350).orElseThrow();
+        double boomSim = boomA.similarity(boomB);
+        assertTrue(boomSim >= 0.88, "expected vine boom similarity >= 0.88, got " + boomSim);
+
+        var noiseA = AudioFingerprint.compute(roundTripOpus(coloredRoomNoiseBurst(650, 3_500.0, 11L), 140), 350);
+        var noiseB = AudioFingerprint.compute(roundTripOpus(coloredRoomNoiseBurst(650, 3_500.0, 22L), 190), 350);
+        double noiseSim = (noiseA.isPresent() && noiseB.isPresent()) ? noiseA.get().similarity(noiseB.get()) : 0.0;
+        assertTrue(noiseSim < 0.50, "expected colored room noise similarity < 0.50, got " + noiseSim);
+
+        var beepA = AudioFingerprint.compute(roundTripOpus(spokenBeep(550, 145.0, 2_250.0, 7_500.0, 33L), 150), 350);
+        var beepB = AudioFingerprint.compute(roundTripOpus(spokenBeep(565, 148.0, 2_270.0, 7_500.0, 44L), 210), 350);
+        double beepSim = (beepA.isPresent() && beepB.isPresent()) ? beepA.get().similarity(beepB.get()) : 0.0;
+        assertTrue(beepSim < 0.60, "expected tight spoken 'BEEP' similarity < 0.60, got " + beepSim);
+
+        var breathA = AudioFingerprint.compute(roundTripOpus(breathBurst(580, 3_200.0, 55L), 140), 350);
+        var breathB = AudioFingerprint.compute(roundTripOpus(breathBurst(580, 3_200.0, 66L), 180), 350);
+        double breathSim = (breathA.isPresent() && breathB.isPresent()) ? breathA.get().similarity(breathB.get()) : 0.0;
+        assertTrue(breathSim < 0.50, "expected breath burst similarity < 0.50, got " + breathSim);
+    }
+
+    @Test
+    void threeMicOpensWithSteadySixtyHertzHumDoNotTriggerSoundboardRepeat() {
+        short[] hum48k = TestSignals.sine(60, RATE_48K, 1_200 * AudioFormat.SAMPLES_PER_MS_48K, 1_500, 0);
+        for (boolean opus : new boolean[] {false, true}) {
+            TestSignals.RecordingSink sink = new TestSignals.RecordingSink();
+            OpusAudioDecoder decoder = opus ? new ConcentusOpusAudioDecoder() : new TestSignals.PassThroughDecoder();
+            PlayerAudioSession session = new PlayerAudioSession(PLAYER, AudioConfig.defaults(), decoder, sink,
+                    new AtomicLong()::incrementAndGet, new PipelineCounters());
+            PooledOpusFrame frame = new PooledOpusFrame(AudioConfig.DEFAULT_MAX_OPUS_FRAME_BYTES);
+            long at = 10_000L;
+            for (int play = 0; play < 3; play++) {
+                if (opus) {
+                    for (byte[] packet : TestSignals.encodeOpus(hum48k)) {
+                        frame.fillOpus(PLAYER, packet, 0, packet.length, at);
+                        session.onFrame(frame);
+                        at += 20;
+                    }
+                } else {
+                    for (int pos = 0; pos < hum48k.length; pos += AudioFormat.OPUS_FRAME_20MS_48K) {
+                        int len = Math.min(AudioFormat.OPUS_FRAME_20MS_48K, hum48k.length - pos);
+                        frame.fillPcm48k(PLAYER, hum48k, pos, len, at);
+                        session.onFrame(frame);
+                        at += 20;
+                    }
+                }
+                frame.fillSpeakingStopped(PLAYER, at);
+                session.onFrame(frame);
+                at += 600;
+            }
+            session.close();
+            assertTrue(sink.abuse.isEmpty(), "steady 60 Hz hum triggered soundboard repeat (opus=" + opus + "): " + sink.abuse);
+        }
+    }
 }

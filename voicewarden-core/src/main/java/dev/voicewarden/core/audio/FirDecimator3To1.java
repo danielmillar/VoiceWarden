@@ -4,11 +4,13 @@ import java.util.Arrays;
 
 public final class FirDecimator3To1 {
 
-    public static final int DEFAULT_TAPS = 31;
-    public static final double DEFAULT_CUTOFF = 0.15;
+    public static final int DEFAULT_TAPS = 95;
+    public static final double DEFAULT_CUTOFF = 0.148;
+    public static final double DEFAULT_KAISER_BETA = 5.0;
 
     private final float[] coefficients;
     private final int taps;
+    private final int halfTaps;
     private final float[] history;
     private int position;
     private int phase;
@@ -25,6 +27,7 @@ public final class FirDecimator3To1 {
             throw new IllegalArgumentException("Cutoff must be in (0, 0.5) of the input rate, got " + normalizedCutoff);
         }
         this.taps = taps;
+        this.halfTaps = taps / 2;
         this.coefficients = designLowPass(taps, normalizedCutoff);
         this.history = new float[taps * 2];
     }
@@ -32,11 +35,13 @@ public final class FirDecimator3To1 {
     static float[] designLowPass(int taps, double cutoff) {
         double[] h = new double[taps];
         int mid = taps / 2;
+        double denom = besselI0(DEFAULT_KAISER_BETA);
         double sum = 0.0;
         for (int n = 0; n < taps; n++) {
             int k = n - mid;
             double sinc = k == 0 ? 2.0 * cutoff : Math.sin(2.0 * Math.PI * cutoff * k) / (Math.PI * k);
-            double window = 0.54 - 0.46 * Math.cos(2.0 * Math.PI * n / (taps - 1));
+            double r = (2.0 * n) / (taps - 1) - 1.0;
+            double window = besselI0(DEFAULT_KAISER_BETA * Math.sqrt(Math.max(0.0, 1.0 - r * r))) / denom;
             h[n] = sinc * window;
             sum += h[n];
         }
@@ -45,6 +50,21 @@ public final class FirDecimator3To1 {
             out[n] = (float) (h[n] / sum);
         }
         return out;
+    }
+
+    private static double besselI0(double x) {
+        double sum = 1.0;
+        double term = 1.0;
+        double half = x * 0.5;
+        for (int k = 1; k <= 25; k++) {
+            double ratio = half / k;
+            term *= ratio * ratio;
+            sum += term;
+            if (term < 1e-12 * sum) {
+                break;
+            }
+        }
+        return sum;
     }
 
     public int decimate(short[] input48k, int inputLength, short[] output16k) {
@@ -60,6 +80,7 @@ public final class FirDecimator3To1 {
         float[] hist = history;
         float[] coeff = coefficients;
         int n = taps;
+        int half = halfTaps;
         int pos = position;
         int ph = phase;
         int out = outputOffset;
@@ -75,9 +96,10 @@ public final class FirDecimator3To1 {
             ph++;
             if (ph == AudioFormat.DECIMATION_FACTOR) {
                 ph = 0;
-                float acc = 0f;
-                for (int t = 0; t < n; t++) {
-                    acc += coeff[t] * hist[pos + t];
+                float acc = coeff[half] * hist[pos + half];
+                int last = pos + n - 1;
+                for (int t = 0; t < half; t++) {
+                    acc += coeff[t] * (hist[pos + t] + hist[last - t]);
                 }
                 output16k[out++] = clampToShort(acc);
             }

@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -69,6 +70,7 @@ public final class RulesParser {
             return ParsedRules.failed("root of rules.yml must be a YAML mapping");
         }
         List<String> allowlist = readStringList(root.get("allowlist"), "allowlist", warnings);
+        Map<String, List<String>> aliases = parseAliases(root.get("aliases"), warnings);
         List<RuleDefinition> rules = new ArrayList<>();
         if (root.containsKey("rules")) {
             Object rawRules = root.get("rules");
@@ -92,7 +94,36 @@ public final class RulesParser {
                 return ParsedRules.failed("rules: expected a mapping of rule definitions (use 'rules: {}' for no rules)");
             }
         }
-        return new ParsedRules(allowlist, rules, warnings, false);
+        return new ParsedRules(allowlist, rules, warnings, false, aliases);
+    }
+
+    private static Map<String, List<String>> parseAliases(Object raw, List<String> warnings) {
+        if (raw == null) {
+            return Map.of();
+        }
+        if (!(raw instanceof Map<?, ?> map)) {
+            warnings.add("aliases: expected a mapping of canonical term to list of variants; ignoring");
+            return Map.of();
+        }
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String canonical = entry.getKey() == null ? "" : String.valueOf(entry.getKey()).strip();
+            if (canonical.isEmpty()) {
+                warnings.add("aliases: skipping blank canonical term");
+                continue;
+            }
+            List<String> rawVariants = readStringList(entry.getValue(), "aliases." + canonical, warnings);
+            List<String> cleaned = new ArrayList<>(rawVariants.size());
+            for (String variant : rawVariants) {
+                if (!variant.equalsIgnoreCase(canonical)) {
+                    cleaned.add(variant);
+                }
+            }
+            if (!cleaned.isEmpty()) {
+                out.put(canonical, cleaned);
+            }
+        }
+        return out;
     }
 
     private static boolean hasNonCommentContent(String yamlContent) {
