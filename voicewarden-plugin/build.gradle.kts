@@ -238,10 +238,7 @@ hangarPublish {
         changelog.set(providers.environmentVariable("RELEASE_CHANGELOG").orElse(""))
         platforms {
             paper {
-                url.set(
-                    "https://github.com/danielmillar/VoiceWarden/releases/download/" +
-                        "v$releaseVersion/VoiceWarden-$releaseVersion.jar",
-                )
+                jar.set(tasks.shadowJar.flatMap { it.archiveFile })
                 platformVersions.set(csvEnv("HANGAR_PAPER_VERSIONS"))
                 dependencies {
                     hangar("SimpleVoiceChat") {
