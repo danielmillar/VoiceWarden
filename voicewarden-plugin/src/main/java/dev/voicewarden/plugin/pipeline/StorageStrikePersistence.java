@@ -33,12 +33,12 @@ public final class StorageStrikePersistence implements StrikePersistence {
 
     @Override
     public int countRecentMutes(UUID playerId, Instant since) {
-        return storage.countMutesInWindow(playerId, since, networkStrikes);
+        return storage.countAutomaticMutesInWindow(playerId, since, networkStrikes, null);
     }
 
     @Override
     public int countRecentMutes(UUID playerId, Instant since, @org.jetbrains.annotations.Nullable String category) {
-        return storage.countMutesInWindow(playerId, since, networkStrikes, category);
+        return storage.countAutomaticMutesInWindow(playerId, since, networkStrikes, category);
     }
 
     @Override

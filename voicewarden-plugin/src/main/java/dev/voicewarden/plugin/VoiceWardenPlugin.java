@@ -64,10 +64,12 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
@@ -179,13 +181,6 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         mutes = new NativeMuteService(config.mutes(), storage, scheduler, players, messages, pluginManager::callEvent,
                 MuteMirror.detectLuckPerms(), strikeCounts, consent::isMonitoringAllowed, clock, config.serverId(), getLogger());
         mutes.start();
-        storageReady.thenCompose(ignored -> mutes.loadActiveMutes()).whenComplete((count, error) -> {
-            if (error != null) {
-                getLogger().log(Level.WARNING, "Could not load active voice mutes from storage", error);
-            } else if (count > 0) {
-                getLogger().info("Loaded " + count + " active voice mutes.");
-            }
-        });
 
         moderation = buildModeration(config);
         reports = new VoiceReportManager(config.voiceReport(), transcripts, recentAudio, ConcentusOpusAudioDecoder::new, speakers, storage,
@@ -207,6 +202,14 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
                 new VoicePacketPolicy.Settings(config.mutes().block(), config.monitorGroups()),
                 pluginManager::isPluginEnabled, VoiceBackendManager.bukkitAdapters(getServer(), getLogger()), getLogger());
         voice.start(config.voiceBackend());
+        mutes.updateMirrorTargets(mirrorTargetsFor(config.voiceBackend(), voice));
+        storageReady.thenCompose(ignored -> mutes.loadActiveMutes()).whenComplete((count, error) -> {
+            if (error != null) {
+                getLogger().log(Level.WARNING, "Could not load active voice mutes from storage", error);
+            } else if (count > 0) {
+                getLogger().info("Loaded " + count + " active voice mutes.");
+            }
+        });
 
         VoiceWardenProvider.register(mutes);
         getServer().getServicesManager().register(VoiceWardenAPI.class, mutes, this, ServicePriority.Normal);
@@ -309,7 +312,10 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             speakers.updateConfig(next.transcripts());
             voice.updateSettings(new VoicePacketPolicy.Settings(next.mutes().block(), next.monitorGroups()));
             if (previous.voiceBackend() != next.voiceBackend()) {
-                scheduler.runGlobal(() -> voice.start(next.voiceBackend()));
+                scheduler.runGlobal(() -> {
+                    voice.start(next.voiceBackend());
+                    mutes.updateMirrorTargets(mirrorTargetsFor(next.voiceBackend(), voice));
+                });
             }
             if (voice.requiresRestartFor(next.voiceBackend())) {
                 notes.add("Simple Voice Chat can only be hooked during server startup. Restart the server to activate it.");
@@ -451,6 +457,23 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     @Override
     public ConsentManager consent() {
         return consent;
+    }
+
+    private static Set<MuteMirror.Target> mirrorTargetsFor(VoiceWardenConfig.VoiceBackend configured, VoiceBackendManager backends) {
+        EnumSet<MuteMirror.Target> targets = EnumSet.noneOf(MuteMirror.Target.class);
+        for (VoiceBackendManager.Backend backend : backends.activeBackendKinds()) {
+            switch (backend) {
+                case SVC -> targets.add(MuteMirror.Target.SVC);
+                case PLASMOVOICE -> targets.add(MuteMirror.Target.PLASMOVOICE);
+            }
+        }
+        if (targets.isEmpty()) {
+            switch (configured) {
+                case PLASMOVOICE -> targets.add(MuteMirror.Target.PLASMOVOICE);
+                case SVC, AUTO -> targets.add(MuteMirror.Target.SVC);
+            }
+        }
+        return Set.copyOf(targets);
     }
 
     private ModerationEngine buildModeration(VoiceWardenConfig source) {

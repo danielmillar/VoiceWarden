@@ -17,10 +17,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -72,11 +74,14 @@ public final class NativeMuteService implements VoiceWardenAPI {
     private final Map<UUID, Long> lastAttemptNotice = new ConcurrentHashMap<>();
     private final Map<UUID, CompletableFuture<Void>> playerQueues = new ConcurrentHashMap<>();
     private final Map<UUID, Long> playerVersions = new ConcurrentHashMap<>();
+    private final Set<UUID> mirroredPlayers = ConcurrentHashMap.newKeySet();
+    private final Set<UUID> nativeFallbackPlayers = ConcurrentHashMap.newKeySet();
     private final AtomicLong versionSeq = new AtomicLong();
     private final List<TaskHandle> tasks = new ArrayList<>();
     private volatile MutesConfig config;
     private volatile boolean nativeBlocking;
     private volatile boolean mirrorToLuckPerms;
+    private volatile Set<MuteMirror.Target> mirrorTargets = Set.of(MuteMirror.Target.SVC);
 
     public NativeMuteService(
             MutesConfig config,
@@ -110,11 +115,38 @@ public final class NativeMuteService implements VoiceWardenAPI {
 
     public void updateConfig(MutesConfig newConfig) {
         MutesConfig previous = this.config;
+        boolean wasMirroring = this.mirrorToLuckPerms;
+        if (newConfig.enforcement() == MutesConfig.Enforcement.LUCKPERMS && luckPerms.isAvailable()) {
+            long now = clock.millis();
+            for (Map.Entry<UUID, ActiveMute> entry : active.entrySet()) {
+                if (entry.getValue().activeAt(now)) {
+                    nativeFallbackPlayers.add(entry.getKey());
+                }
+            }
+        }
         applyConfig(newConfig);
         if (previous.indicator() != newConfig.indicator()) {
             for (Player player : players.onlinePlayers()) {
                 scheduler.runForEntity(player, () -> indicators.clear(player));
             }
+        }
+        if (this.nativeBlocking) {
+            nativeFallbackPlayers.clear();
+        }
+        if (!wasMirroring && this.mirrorToLuckPerms) {
+            reconcileActiveMutesToMirror();
+        } else if (wasMirroring && !this.mirrorToLuckPerms) {
+            clearMirroredPlayers();
+        }
+    }
+
+    public void updateMirrorTargets(Set<MuteMirror.Target> targets) {
+        Objects.requireNonNull(targets, "targets");
+        Set<MuteMirror.Target> normalized = targets.isEmpty() ? Set.of(MuteMirror.Target.SVC) : Set.copyOf(targets);
+        Set<MuteMirror.Target> previous = this.mirrorTargets;
+        this.mirrorTargets = normalized;
+        if (this.mirrorToLuckPerms && !previous.equals(normalized)) {
+            reconcileActiveMutesToMirror();
         }
     }
 
@@ -162,16 +194,23 @@ public final class NativeMuteService implements VoiceWardenAPI {
             for (VoiceMuteRecord record : loaded) {
                 UUID playerId = record.playerId();
                 if (!playerVersions.containsKey(playerId)) {
-                    active.putIfAbsent(playerId, ActiveMute.of(record, 0L));
+                    if (active.putIfAbsent(playerId, ActiveMute.of(record, 0L)) == null && !nativeBlocking) {
+                        nativeFallbackPlayers.add(playerId);
+                    }
                 }
                 resolver.remember(playerId, record.playerName());
+            }
+            if (mirrorToLuckPerms) {
+                reconcileActiveMutesToMirror();
+            } else if (luckPerms.isAvailable() && !loaded.isEmpty()) {
+                clearMirroredPlayers();
             }
             return loaded.size();
         }, async);
     }
 
     public boolean isVoiceBlocked(UUID playerId) {
-        return nativeBlocking && isMuted(playerId);
+        return isMuted(playerId) && (nativeBlocking || nativeFallbackPlayers.contains(playerId));
     }
 
     @Override
@@ -249,49 +288,78 @@ public final class NativeMuteService implements VoiceWardenAPI {
         if (duration != null && !duration.isPositive()) {
             throw new IllegalArgumentException("A mute duration must be positive, got " + duration);
         }
+        if (automatic) {
+            String storedCategory = category == null || category.isBlank() ? "auto" : category;
+            long opVersion = nextVersion(playerId);
+            return enqueuePlayerAsync(playerId, () -> {
+                if (currentVersion(playerId) != opVersion) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                Instant now = clock.instant();
+                Instant candidateExpiresAt = duration == null ? null : now.plus(duration);
+                ActiveMute cached = active.get(playerId);
+                if (cached != null && supersedesAutomatic(cached.record(), candidateExpiresAt, now)) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                VoiceMuteRecord record = new VoiceMuteRecord(
+                        playerId, playerName, reason, moderator, now, candidateExpiresAt, true, serverId);
+                boolean saved = storage.saveAutomaticMuteIfStronger(record, storedCategory, now);
+                if (currentVersion(playerId) != opVersion) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                if (!saved) {
+                    storage.findActiveMute(playerId, now).ifPresent(existing -> refreshCacheIfStronger(playerId, existing, now, opVersion));
+                    return CompletableFuture.completedFuture(null);
+                }
+                active.put(playerId, ActiveMute.of(record, opVersion));
+                resolver.remember(playerId, playerName);
+                players.online(playerId).ifPresent(player -> scheduler.runForEntity(player, () -> announceMute(player, record, true)));
+                fireAsync(new VoiceMuteEvent(record, true));
+                return applyToMirrorAsync(playerId, record.expiresAt()).thenApply(ignored -> record);
+            }).whenComplete((saved, error) -> logFailure("save the voice mute for " + playerName, error));
+        }
         Instant now = clock.instant();
         VoiceMuteRecord record = new VoiceMuteRecord(
                 playerId, playerName, reason, moderator, now, duration == null ? null : now.plus(duration), true, serverId);
         long version = nextVersion(playerId);
         active.put(playerId, ActiveMute.of(record, version));
+        if (!nativeBlocking) {
+            nativeFallbackPlayers.add(playerId);
+        }
         resolver.remember(playerId, playerName);
         players.online(playerId).ifPresent(player -> scheduler.runForEntity(player, () -> announceMute(player, record, true)));
-        fireAsync(new VoiceMuteEvent(record, automatic));
-        return enqueuePlayerOp(playerId, () -> {
+        fireAsync(new VoiceMuteEvent(record, false));
+        return enqueuePlayerAsync(playerId, () -> {
             storage.deactivateActiveMutes(playerId);
             storage.saveMute(record, category);
-            if (mirrorToLuckPerms) {
-                luckPerms.applyAsync(playerId, duration).join();
-            }
-            return record;
+            return applyToMirrorAsync(playerId, record.expiresAt()).thenApply(ignored -> record);
         }).whenComplete((saved, error) -> logFailure("save the voice mute for " + playerName, error));
     }
 
     @Override
     public CompletableFuture<Boolean> unmutePlayer(UUID playerId, String moderator) {
         boolean hadActive = clearActive(playerId, moderator);
-        return enqueuePlayerOp(playerId, () -> {
+        return enqueuePlayerAsync(playerId, () -> {
             int deactivated = storage.deactivateActiveMutes(playerId);
-            removeFromMirror(playerId);
-            return hadActive || deactivated > 0;
+            return removeAllFromMirrorAsync(playerId).thenApply(ignored -> hadActive || deactivated > 0);
         }).whenComplete((changed, error) -> logFailure("remove the voice mute for " + playerId, error));
     }
 
     @Override
     public CompletableFuture<Boolean> pardonPlayer(UUID playerId, String moderator) {
         boolean hadActive = clearActive(playerId, moderator);
-        return enqueuePlayerOp(playerId, () -> {
+        return enqueuePlayerAsync(playerId, () -> {
             PardonResult result = storage.pardonPlayer(playerId);
-            removeFromMirror(playerId);
             strikes.put(playerId, 0);
             players.online(playerId).ifPresent(player -> scheduler.runForEntity(
                     player, () -> player.sendMessage(messages.render(MessageKey.MUTE_PARDONED, player, Map.of()))));
-            return hadActive || result.changedAnything();
+            return removeAllFromMirrorAsync(playerId).thenApply(ignored -> hadActive || result.changedAnything());
         }).whenComplete((changed, error) -> logFailure("pardon " + playerId, error));
     }
 
     public void sweepExpired() {
         long now = clock.millis();
+        Instant nowInstant = Instant.ofEpochMilli(now);
         for (Map.Entry<UUID, ActiveMute> entry : active.entrySet()) {
             ActiveMute mute = entry.getValue();
             if (mute.activeAt(now) || !active.remove(entry.getKey(), mute)) {
@@ -299,15 +367,27 @@ public final class NativeMuteService implements VoiceWardenAPI {
             }
             VoiceMuteRecord record = mute.record();
             UUID playerId = record.playerId();
-            long expiredVersion = mute.version();
-            finishUnmute(record, "EXPIRED", true, MessageKey.MUTE_EXPIRED);
-            enqueuePlayerOp(playerId, () -> {
-                if (currentVersion(playerId) != expiredVersion) {
-                    return null;
+            long beforeVersion = currentVersion(playerId);
+            enqueuePlayerAsync(playerId, () -> {
+                if (active.containsKey(playerId)) {
+                    return CompletableFuture.completedFuture(null);
                 }
-                storage.deactivateActiveMutes(playerId);
-                removeFromMirror(playerId);
-                return null;
+                storage.deactivateExpiredMutes(playerId, nowInstant);
+                boolean availableBefore = storage.isAvailable();
+                Optional<VoiceMuteRecord> stillActive = storage.findActiveMute(playerId, nowInstant);
+                boolean authoritative = availableBefore && storage.isAvailable();
+                if (stillActive.isPresent()) {
+                    if (currentVersion(playerId) == beforeVersion) {
+                        active.putIfAbsent(playerId, ActiveMute.of(stillActive.get(), beforeVersion));
+                    }
+                    return CompletableFuture.completedFuture(null);
+                }
+                nativeFallbackPlayers.remove(playerId);
+                finishUnmute(record, "EXPIRED", true, MessageKey.MUTE_EXPIRED);
+                if (!authoritative) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                return removeAllFromMirrorAsync(playerId);
             }).whenComplete((ignored, error) -> logFailure("expire the voice mute for " + record.playerName(), error));
         }
     }
@@ -369,21 +449,27 @@ public final class NativeMuteService implements VoiceWardenAPI {
         resolver.remember(playerId, player.getName());
         strikes.refresh(playerId);
         ActiveMute cached = active.get(playerId);
-        if (cached != null && cached.activeAt(clock.millis())) {
-            scheduler.runForEntity(player, () -> announceMute(player, cached.record(), false));
-            return;
-        }
         long beforeVersion = currentVersion(playerId);
         enqueuePlayerOp(playerId, () -> {
             if (currentVersion(playerId) != beforeVersion) {
                 return null;
             }
-            storage.findActiveMute(playerId, clock.instant()).ifPresent(record -> {
-                if (currentVersion(playerId) == beforeVersion
-                        && active.putIfAbsent(playerId, ActiveMute.of(record, beforeVersion)) == null) {
-                    scheduler.runForEntity(player, () -> announceMute(player, record, false));
-                }
-            });
+            boolean availableBefore = storage.isAvailable();
+            Optional<VoiceMuteRecord> stored = storage.findActiveMute(playerId, clock.instant());
+            boolean authoritative = availableBefore && storage.isAvailable();
+            if (currentVersion(playerId) != beforeVersion) {
+                return null;
+            }
+            if (stored.isPresent()) {
+                VoiceMuteRecord record = stored.get();
+                active.put(playerId, ActiveMute.of(record, beforeVersion));
+                scheduler.runForEntity(player, () -> announceMute(player, record, false));
+            } else if (authoritative && cached != null && active.remove(playerId, cached)) {
+                nativeFallbackPlayers.remove(playerId);
+                scheduler.runForEntity(player, () -> indicators.clear(player));
+            } else if (!authoritative && cached != null && cached.activeAt(clock.millis())) {
+                scheduler.runForEntity(player, () -> announceMute(player, cached.record(), false));
+            }
             return null;
         }).whenComplete((ignored, error) -> logFailure("load the voice mute for " + player.getName(), error));
     }
@@ -399,19 +485,33 @@ public final class NativeMuteService implements VoiceWardenAPI {
     }
 
     private <T> CompletableFuture<T> enqueuePlayerOp(UUID playerId, Supplier<T> work) {
+        return enqueuePlayerAsync(playerId, () -> CompletableFuture.completedFuture(work.get()));
+    }
+
+    private <T> CompletableFuture<T> enqueuePlayerAsync(UUID playerId, Supplier<CompletableFuture<T>> work) {
         CompletableFuture<Void> gate = new CompletableFuture<>();
         CompletableFuture<Void> previous = playerQueues.put(playerId, gate);
         CompletableFuture<Void> base = previous == null ? CompletableFuture.completedFuture(null) : previous;
         CompletableFuture<T> result = new CompletableFuture<>();
         base.whenComplete((ignored, err) -> async.execute(() -> {
+            CompletableFuture<T> step;
             try {
-                result.complete(work.get());
+                step = work.get();
             } catch (Throwable t) {
-                result.completeExceptionally(t);
-            } finally {
                 playerQueues.remove(playerId, gate);
                 gate.complete(null);
+                result.completeExceptionally(t);
+                return;
             }
+            step.whenComplete((value, error) -> {
+                playerQueues.remove(playerId, gate);
+                gate.complete(null);
+                if (error != null) {
+                    result.completeExceptionally(error);
+                } else {
+                    result.complete(value);
+                }
+            });
         }));
         return result;
     }
@@ -425,6 +525,7 @@ public final class NativeMuteService implements VoiceWardenAPI {
     private boolean clearActive(UUID playerId, String moderator) {
         Objects.requireNonNull(moderator, "moderator");
         nextVersion(playerId);
+        nativeFallbackPlayers.remove(playerId);
         ActiveMute removed = active.remove(playerId);
         if (removed != null) {
             finishUnmute(removed.record(), moderator, false, MessageKey.MUTE_UNMUTED);
@@ -432,10 +533,145 @@ public final class NativeMuteService implements VoiceWardenAPI {
         return removed != null;
     }
 
-    private void removeFromMirror(UUID playerId) {
-        if (mirrorToLuckPerms) {
-            luckPerms.removeAsync(playerId).join();
+    private CompletableFuture<Void> applyToMirrorAsync(UUID playerId, @Nullable Instant expiresAt) {
+        if (!mirrorToLuckPerms) {
+            return CompletableFuture.completedFuture(null);
         }
+        if (!nativeBlocking) {
+            nativeFallbackPlayers.add(playerId);
+        }
+        mirroredPlayers.add(playerId);
+        return luckPerms.applyAsync(playerId, serverId, expiresAt, mirrorTargets)
+                .handle((outcome, error) -> {
+                    if (error != null) {
+                        if (!nativeBlocking) {
+                            nativeFallbackPlayers.add(playerId);
+                        }
+                        logFailure("mirror LuckPerms mute for " + playerId, error);
+                        return null;
+                    }
+                    if (outcome == MuteMirror.Outcome.ENFORCED) {
+                        nativeFallbackPlayers.remove(playerId);
+                    } else if (!nativeBlocking) {
+                        nativeFallbackPlayers.add(playerId);
+                    }
+                    return null;
+                });
+    }
+
+    private CompletableFuture<Void> removeAllFromMirrorAsync(UUID playerId) {
+        if (!luckPerms.isAvailable()) {
+            mirroredPlayers.remove(playerId);
+            return CompletableFuture.completedFuture(null);
+        }
+        return luckPerms.removeAsync(playerId).thenRun(() -> mirroredPlayers.remove(playerId));
+    }
+
+    private void reconcileActiveMutesToMirror() {
+        long now = clock.millis();
+        List<UUID> candidates = new ArrayList<>();
+        for (Map.Entry<UUID, ActiveMute> entry : active.entrySet()) {
+            if (entry.getValue().activeAt(now)) {
+                candidates.add(entry.getKey());
+            }
+        }
+        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        for (UUID playerId : candidates) {
+            chain = chain.thenCompose(ignored -> reconcilePlayerToMirror(playerId));
+        }
+    }
+
+    private CompletableFuture<Void> reconcilePlayerToMirror(UUID playerId) {
+        return enqueuePlayerAsync(playerId, () -> {
+            if (!mirrorToLuckPerms) {
+                return CompletableFuture.completedFuture(null);
+            }
+            long beforeVersion = currentVersion(playerId);
+            Instant now = clock.instant();
+            ActiveMute cached = active.get(playerId);
+            boolean availableBefore = storage.isAvailable();
+            Optional<VoiceMuteRecord> stored = storage.findActiveMute(playerId, now);
+            boolean authoritative = availableBefore && storage.isAvailable();
+            if (currentVersion(playerId) != beforeVersion) {
+                return CompletableFuture.completedFuture(null);
+            }
+            VoiceMuteRecord target;
+            if (stored.isPresent()) {
+                target = stored.get();
+                active.put(playerId, ActiveMute.of(target, beforeVersion));
+            } else if (authoritative) {
+                if (cached != null) {
+                    active.remove(playerId, cached);
+                }
+                nativeFallbackPlayers.remove(playerId);
+                return CompletableFuture.completedFuture(null);
+            } else if (cached != null && cached.activeAt(now.toEpochMilli())) {
+                target = cached.record();
+            } else {
+                return CompletableFuture.completedFuture(null);
+            }
+            return applyToMirrorAsync(playerId, target.expiresAt());
+        }).handle((ignored, error) -> {
+            logFailure("reconcile LuckPerms mute for " + playerId, error);
+            return null;
+        });
+    }
+
+    private void clearMirroredPlayers() {
+        if (!luckPerms.isAvailable()) {
+            mirroredPlayers.clear();
+            return;
+        }
+        Set<UUID> targets = new HashSet<>(mirroredPlayers);
+        targets.addAll(active.keySet());
+        CompletableFuture<Void> chain = CompletableFuture.completedFuture(null);
+        for (UUID playerId : targets) {
+            chain = chain.thenCompose(ignored -> enqueuePlayerAsync(playerId, () -> {
+                if (mirrorToLuckPerms) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                return luckPerms.removeOwnedByServerAsync(playerId, serverId)
+                        .thenRun(() -> mirroredPlayers.remove(playerId));
+            }).handle((done, error) -> {
+                logFailure("clear LuckPerms mute for " + playerId, error);
+                return null;
+            }));
+        }
+    }
+
+    private void refreshCacheIfStronger(UUID playerId, VoiceMuteRecord candidate, Instant now, long version) {
+        long nowMillis = now.toEpochMilli();
+        active.compute(playerId, (id, existing) -> {
+            if (existing == null || !existing.activeAt(nowMillis)) {
+                return ActiveMute.of(candidate, version);
+            }
+            return isStrongerOrEqual(candidate, existing.record())
+                    ? ActiveMute.of(candidate, existing.version())
+                    : existing;
+        });
+    }
+
+    private static boolean isStrongerOrEqual(VoiceMuteRecord candidate, VoiceMuteRecord baseline) {
+        if (candidate.isPermanent()) {
+            return true;
+        }
+        if (baseline.isPermanent()) {
+            return false;
+        }
+        return !candidate.expiresAt().isBefore(baseline.expiresAt());
+    }
+
+    private static boolean supersedesAutomatic(VoiceMuteRecord existing, @Nullable Instant candidateExpiresAt, Instant now) {
+        if (!existing.isEffectivelyActive(now)) {
+            return false;
+        }
+        if (existing.isPermanent()) {
+            return true;
+        }
+        if (candidateExpiresAt == null) {
+            return false;
+        }
+        return !existing.expiresAt().isBefore(candidateExpiresAt);
     }
 
     private void fireAsync(Event event) {
