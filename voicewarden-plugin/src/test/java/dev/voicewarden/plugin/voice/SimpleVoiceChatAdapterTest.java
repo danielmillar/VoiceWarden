@@ -15,6 +15,8 @@ import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
+import de.maxhenkel.voicechat.api.events.JoinGroupEvent;
+import de.maxhenkel.voicechat.api.events.LeaveGroupEvent;
 import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerDisconnectedEvent;
@@ -464,6 +466,38 @@ class SimpleVoiceChatAdapterTest {
         when(event.getPlayerUuid()).thenReturn(speaker);
         defaultAdapter().onDisconnect(event);
         assertEquals(List.of("left " + speaker), sink.calls);
+    }
+
+    @Test
+    void joinAndLeaveGroupEventsUpdateSpeakerGroupWithoutMicrophonePackets() {
+        SimpleVoiceChatAdapter adapter = defaultAdapter();
+        EventRegistration registration = mock(EventRegistration.class);
+        adapter.registerEvents(registration);
+        verify(registration).registerEvent(org.mockito.ArgumentMatchers.eq(JoinGroupEvent.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
+        verify(registration).registerEvent(org.mockito.ArgumentMatchers.eq(LeaveGroupEvent.class),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
+
+        UUID partyId = UUID.randomUUID();
+        Group party = mock(Group.class);
+        when(party.getId()).thenReturn(partyId);
+        VoicechatConnection conn = connection(speaker);
+
+        JoinGroupEvent joined = mock(JoinGroupEvent.class);
+        when(joined.getConnection()).thenReturn(conn);
+        when(joined.getGroup()).thenReturn(party);
+        adapter.onJoinGroup(joined);
+
+        LeaveGroupEvent left = mock(LeaveGroupEvent.class);
+        when(left.getConnection()).thenReturn(conn);
+        adapter.onLeaveGroup(left);
+
+        assertEquals(List.of(speaker + " " + partyId, speaker + " null"), sink.groups);
+
+        adapter.unregister();
+        adapter.onJoinGroup(joined);
+        adapter.onLeaveGroup(left);
+        assertEquals(2, sink.groups.size());
     }
 
     private static <T extends SoundPacketEvent<?>> T soundTo(Class<T> type, UUID receiver) {

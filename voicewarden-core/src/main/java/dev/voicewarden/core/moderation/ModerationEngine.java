@@ -60,6 +60,7 @@ public final class ModerationEngine {
         FlagSeverity severity = highest.get();
         boolean confirmed = isConfirmed(detection.confirmation());
         UUID playerId = detection.playerId();
+        CustomCommandPlanner.Session session = commands.captureSession(playerId);
         ReentrantLock lock = lockFor(playerId);
         lock.lock();
         try {
@@ -71,20 +72,14 @@ public final class ModerationEngine {
                 tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.unconfirmed(severity), now);
                 return ModerationDecision.unconfirmed(detection, severity, tracker.strikesInWindow(playerId, now));
             }
-            return act(detection, severity, admission, now);
+            return act(detection, severity, admission, session, now);
         } finally {
             lock.unlock();
         }
     }
 
     public void clearSession(UUID playerId) {
-        ReentrantLock lock = lockFor(playerId);
-        lock.lock();
-        try {
-            commands.clearSession(playerId);
-        } finally {
-            lock.unlock();
-        }
+        commands.clearSession(playerId);
     }
 
     public void pardon(UUID playerId) {
@@ -97,7 +92,12 @@ public final class ModerationEngine {
         }
     }
 
-    private ModerationDecision act(Detection detection, FlagSeverity severity, StrikeTracker.Admission admission, Instant now) {
+    private ModerationDecision act(
+            Detection detection,
+            FlagSeverity severity,
+            StrikeTracker.Admission admission,
+            CustomCommandPlanner.Session session,
+            Instant now) {
         UUID playerId = detection.playerId();
         boolean escalation = admission.kind() == StrikeTracker.AdmissionKind.ESCALATION;
         boolean reportOnly = settings.isReportOnly(severity);
@@ -131,7 +131,7 @@ public final class ModerationEngine {
 
         ViolationCategory category = ViolationCategory.of(severity);
         CustomCommandPlan plan = commands.plan(
-                playerId, detection.playerName(), words, detection.keywordTranscript(), detection.transcript(), action, !escalation);
+                session, detection.playerName(), words, detection.keywordTranscript(), detection.transcript(), action, !escalation);
         if (step.isPresent() && step.get().isCommand()) {
             String expanded = CustomCommandPlanner.interpolate(
                     step.get().commandTemplate().orElseThrow(),

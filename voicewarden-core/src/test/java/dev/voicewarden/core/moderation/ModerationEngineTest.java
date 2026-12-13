@@ -306,6 +306,69 @@ class ModerationEngineTest {
     }
 
     @Test
+    void clearSessionDoesNotBlockWhileEvaluateHoldsPlayerLock() throws Exception {
+        CountDownLatch inPersistence = new CountDownLatch(1);
+        CountDownLatch releasePersistence = new CountDownLatch(1);
+        StrikePersistence blockingPersistence = new StrikePersistence() {
+            @Override
+            public void recordStrike(UUID playerId, String playerName, FlagSeverity severity,
+                    List<String> matchedWords, String transcript, Instant at) {
+                inPersistence.countDown();
+                try {
+                    assertTrue(releasePersistence.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public int countRecentStrikes(UUID playerId, Instant since) {
+                return 0;
+            }
+
+            @Override
+            public int countRecentMutes(UUID playerId, Instant since) {
+                return 0;
+            }
+
+            @Override
+            public void pardonStrikes(UUID playerId) {
+            }
+        };
+        CustomCommandSettings commands = new CustomCommandSettings(
+                Map.of("griefer", List.of("say {player}")), List.of(), List.of(), true, true, true);
+        ModerationSettings settings = new ModerationSettings(
+                3, Duration.ofMinutes(10), true, ModerationSettings.stepsFromActions(PLAN_ESCALATION), "",
+                true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, commands, blockingPersistence);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<ModerationDecision> eval = pool.submit(() -> engine.evaluate(
+                    detection("u-block", DetectionPhase.FINAL, ConfirmationState.CONFIRMED, "you griefer", severe("slur")), NOW));
+            assertTrue(inPersistence.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            long startNanos = System.nanoTime();
+            engine.clearSession(PLAYER);
+            long elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            assertTrue(elapsedMs < 500L, "clearSession must not wait for evaluate() JDBC lock, took " + elapsedMs + " ms");
+
+            releasePersistence.countDown();
+            ModerationDecision completed = eval.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(completed.acted());
+            assertEquals(List.of("griefer"), completed.commandPlan().firedKeywords());
+
+            ModerationDecision afterRejoin = engine.evaluate(
+                    detection("u-rejoin", DetectionPhase.FINAL, ConfirmationState.CONFIRMED, "griefer again", severe("slur")), NOW);
+            assertEquals(List.of("griefer"), afterRejoin.commandPlan().firedKeywords(),
+                    "in-flight evaluate() finishing after clearSession() must not suppress keyword on rejoin");
+        } finally {
+            releasePersistence.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
     void keywordMatchesMatchedWordsAndWholeWordsOnly() {
         CustomCommandSettings commands = new CustomCommandSettings(
                 Map.of("Slur", List.of("a {player}"), "ban", List.of("b {player}")), List.of(), List.of(), true, true, true);

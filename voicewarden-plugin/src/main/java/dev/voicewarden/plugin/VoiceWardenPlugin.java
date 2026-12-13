@@ -65,6 +65,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -132,7 +133,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     private volatile EngineProcessSupervisor supervisor;
     private volatile String engineState = "starting";
     private volatile boolean shuttingDown;
-    private Runnable placeholderUnregister = () -> { };
+    private volatile Runnable placeholderUnregister = () -> { };
 
     @Override
     public void onEnable() {
@@ -217,14 +218,18 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         VoiceWardenProvider.register(mutes);
         getServer().getServicesManager().register(VoiceWardenAPI.class, mutes, this, ServicePriority.Normal);
         String pluginVersion = getPluginMeta().getVersion();
-        placeholderUnregister = PlaceholderExpansionRegistrar.registerIfPresent(mutes, consent, pluginVersion);
+        placeholderUnregister = PlaceholderExpansionRegistrar.registerIfPresent(
+                config.placeholderApiEnabled(), mutes, consent, pluginVersion, getLogger());
+        logDiscordAudioNotice(config);
 
         pluginManager.registerEvents(new PluginListeners(), this);
         pluginManager.registerEvents(new ConsentMenuListener(consent), this);
         registerCommands();
 
         scheduler.runAsyncFixedRate(() -> {
-            transcripts.prune(clock.instant());
+            Instant now = clock.instant();
+            transcripts.prune(now);
+            speakers.prune(now);
             reports.pruneAudio();
         }, TRANSCRIPT_PRUNE_PERIOD, TRANSCRIPT_PRUNE_PERIOD);
         scheduler.runGlobalFixedRate(() -> voice.refreshBypass(players.onlinePlayers(), scheduler), BYPASS_REFRESH_TICKS, BYPASS_REFRESH_TICKS);
@@ -330,6 +335,22 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             reports.updateConfig(next.voiceReport());
             speakers.updateConfig(next.transcripts());
             voice.updateSettings(new VoicePacketPolicy.Settings(next.mutes().block(), next.monitorGroups()));
+            if (previous.placeholderApiEnabled() != next.placeholderApiEnabled()) {
+                boolean enablePlaceholders = next.placeholderApiEnabled();
+                String version = getPluginMeta().getVersion();
+                scheduler.runGlobal(() -> {
+                    Runnable previousUnregister = placeholderUnregister;
+                    placeholderUnregister = () -> { };
+                    quietly("unregister placeholders", previousUnregister);
+                    if (!shuttingDown && enablePlaceholders) {
+                        placeholderUnregister = PlaceholderExpansionRegistrar.registerIfPresent(
+                                true, mutes, consent, version, getLogger());
+                    }
+                });
+            }
+            if (hasDiscordAudioUpload(next) && !hasDiscordAudioUpload(previous)) {
+                logDiscordAudioNotice(next);
+            }
             if (previous.voiceBackend() != next.voiceBackend()) {
                 scheduler.runGlobal(() -> {
                     voice.start(next.voiceBackend());
@@ -503,6 +524,19 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     private ModerationEngine buildModeration(VoiceWardenConfig source) {
         return ModerationEngine.create(source.moderation(), source.muteLadder(), source.commands(),
                 new StorageStrikePersistence(storage, source.serverId(), source.moderation().networkStrikes()));
+    }
+
+    private static boolean hasDiscordAudioUpload(VoiceWardenConfig cfg) {
+        return cfg.voiceReport().audioCaptureEnabled()
+                || (cfg.discord().flagWebhook().enabled() && cfg.discord().flagWebhook().includeAudio())
+                || (cfg.discord().muteWebhook().enabled() && cfg.discord().muteWebhook().includeAudio());
+    }
+
+    private void logDiscordAudioNotice(VoiceWardenConfig cfg) {
+        if (hasDiscordAudioUpload(cfg)) {
+            getLogger().info("Discord audio clip uploads are enabled. Review privacy-msg and consent.bedrock.content "
+                    + "in messages.yml so players are informed that reported or flagged audio clips may be sent to Discord.");
+        }
     }
 
     private static boolean moderationChanged(VoiceWardenConfig previous, VoiceWardenConfig next) {

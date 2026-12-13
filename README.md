@@ -6,7 +6,7 @@
 
 # VoiceWarden
 
-VoiceWarden is a local voice chat moderation plugin for Paper and Folia 1.21+ servers running Simple Voice Chat or PlasmoVoice. All audio decoding, voice activity detection, and speech recognition run on the Minecraft host inside an isolated engine subprocess, so player voice never leaves your server or touches a third-party API.
+VoiceWarden is a local voice chat moderation plugin for Paper and Folia 1.21+ servers running Simple Voice Chat or PlasmoVoice. All audio decoding, voice activity detection, and speech recognition run on the Minecraft host inside an isolated engine subprocess without third-party speech APIs; audio only leaves your server if you explicitly configure Discord webhooks with clip uploads enabled.
 
 Install the plugin, start the server, and VoiceWarden extracts its bundled engine binary, verifies the speech models against pinned SHA-256 hashes, and starts moderating proximity and group voice chat.
 

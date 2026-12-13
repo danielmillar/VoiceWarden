@@ -42,6 +42,28 @@ public final class CustomCommandPlanner {
         return settings;
     }
 
+    public static final class Session {
+        private static final Session EMPTY = new Session(Set.of());
+
+        private final Set<String> fired;
+
+        private Session(Set<String> fired) {
+            this.fired = fired;
+        }
+
+        boolean markFired(String keyword) {
+            return fired.add(keyword);
+        }
+    }
+
+    public Session captureSession(UUID playerId) {
+        Objects.requireNonNull(playerId, "playerId");
+        if (keywordPatterns.isEmpty()) {
+            return Session.EMPTY;
+        }
+        return new Session(firedThisSession.computeIfAbsent(playerId, id -> ConcurrentHashMap.newKeySet()));
+    }
+
     public CustomCommandPlan plan(
             UUID playerId,
             String playerName,
@@ -60,13 +82,25 @@ public final class CustomCommandPlanner {
             String transcript,
             Optional<VoiceAction> action,
             boolean allowProfanityCommands) {
+        return plan(captureSession(playerId), playerName, matchedWords, keywordTranscript, transcript, action, allowProfanityCommands);
+    }
+
+    public CustomCommandPlan plan(
+            Session session,
+            String playerName,
+            List<String> matchedWords,
+            String keywordTranscript,
+            String transcript,
+            Optional<VoiceAction> action,
+            boolean allowProfanityCommands) {
+        Objects.requireNonNull(session, "session");
         String words = String.join(", ", matchedWords);
         Set<String> lowerWords = matchedWords.stream().map(word -> word.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         List<String> fired = new ArrayList<>();
         List<String> commands = new ArrayList<>();
         for (Map.Entry<String, Pattern> keyword : keywordPatterns.entrySet()) {
             boolean matched = lowerWords.contains(keyword.getKey()) || keyword.getValue().matcher(keywordTranscript).find();
-            if (matched && firedThisSession.computeIfAbsent(playerId, id -> ConcurrentHashMap.newKeySet()).add(keyword.getKey())) {
+            if (matched && session.markFired(keyword.getKey())) {
                 fired.add(keyword.getKey());
                 for (String command : settings.keywordCommands().get(keyword.getKey())) {
                     commands.add(interpolate(command, playerName, words, transcript));

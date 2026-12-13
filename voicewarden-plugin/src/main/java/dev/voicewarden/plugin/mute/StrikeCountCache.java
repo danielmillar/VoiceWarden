@@ -65,6 +65,42 @@ public final class StrikeCountCache {
         }
     }
 
+    public int load(UUID playerId) {
+        long nowMillis = clock.millis();
+        if (slots.size() > PRUNE_THRESHOLD) {
+            pruneExpired(nowMillis);
+        }
+        long epoch = windowEpoch.get();
+        Duration activeWindow = window;
+        PendingRefresh[] captured = new PendingRefresh[1];
+        slots.compute(playerId, (id, existing) -> {
+            Slot slot = existing != null ? existing : new Slot();
+            synchronized (slot) {
+                captured[0] = new PendingRefresh(slot, slot.version);
+            }
+            return slot;
+        });
+        Instant now = clock.instant();
+        Integer loaded = loader.apply(playerId, now.minus(activeWindow));
+        int clamped = loaded == null ? 0 : Math.max(0, loaded);
+        Slot capturedSlot = captured[0].slot();
+        long capturedVersion = captured[0].version();
+        slots.computeIfPresent(playerId, (id, current) -> {
+            if (current != capturedSlot) {
+                return current;
+            }
+            synchronized (current) {
+                if (windowEpoch.get() == epoch && current.version == capturedVersion) {
+                    current.count = clamped;
+                    current.fetchedAtMillis = clock.millis();
+                    current.hasValue = true;
+                }
+            }
+            return current;
+        });
+        return clamped;
+    }
+
     public void put(UUID playerId, int count) {
         long now = clock.millis();
         int clamped = Math.max(0, count);

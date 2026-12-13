@@ -323,7 +323,15 @@ class ConfigLoaderTest {
         assertEquals(45, noAudio.audioBufferSeconds());
         assertFalse(noAudio.audioCaptureEnabled());
 
+        assertFalse(ConfigLoader.defaultConfig().voiceReport().includeAudio(), "report audio uploads must be opt-in by default");
         assertFalse(ConfigLoader.defaultConfig().voiceReport().audioCaptureEnabled(), "no webhook means nothing to attach audio to");
+
+        VoiceReportConfig webhookOnly = ConfigLoader.loadConfig("""
+                voice_report:
+                  webhook_url: "https://discord.com/api/webhooks/2/token"
+                """).value().voiceReport();
+        assertFalse(webhookOnly.includeAudio(), "configuring a webhook URL alone must not silently enable audio uploads");
+        assertFalse(webhookOnly.audioCaptureEnabled());
     }
 
     @Test

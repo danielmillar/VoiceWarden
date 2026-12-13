@@ -419,7 +419,14 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
                 records = List.of();
             }
             List<VoiceMuteRecord> finalRecords = records;
-            String strikes = Integer.toString(runtime.mutes().getActiveStrikes(player.id()));
+            int activeStrikes;
+            try {
+                activeStrikes = runtime.mutes().loadActiveStrikes(player.id());
+            } catch (RuntimeException e) {
+                logger.log(Level.WARNING, "Could not load active strikes for " + player.name(), e);
+                activeStrikes = runtime.mutes().getActiveStrikes(player.id());
+            }
+            String strikes = Integer.toString(activeStrikes);
             replies.deliverDeferred(sender, viewer -> historyLines(viewer, player, finalRecords, strikes));
         });
     }

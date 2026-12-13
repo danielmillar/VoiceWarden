@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 
 public final class TranscriptBuffer {
 
@@ -84,7 +85,17 @@ public final class TranscriptBuffer {
     }
 
     public List<ConversationLine> conversation(Map<UUID, String> speakers, Instant from, Instant to, int maxLines) {
+        return conversation(speakers, from, to, maxLines, line -> true);
+    }
+
+    public List<ConversationLine> conversation(
+            Map<UUID, String> speakers,
+            Instant from,
+            Instant to,
+            int maxLines,
+            Predicate<ConversationLine> include) {
         Objects.requireNonNull(speakers, "speakers");
+        Objects.requireNonNull(include, "include");
         if (maxLines <= 0 || speakers.isEmpty() || to.isBefore(from)) {
             return List.of();
         }
@@ -96,11 +107,18 @@ public final class TranscriptBuffer {
             if (deque == null) {
                 continue;
             }
+            List<TranscriptEntry> snapshot = new ArrayList<>();
             synchronized (deque) {
                 for (TranscriptEntry entry : deque) {
                     if (!entry.timestamp().isBefore(start) && !entry.timestamp().isAfter(to)) {
-                        out.add(ConversationLine.of(speaker.getKey(), speaker.getValue(), entry));
+                        snapshot.add(entry);
                     }
+                }
+            }
+            for (TranscriptEntry entry : snapshot) {
+                ConversationLine line = ConversationLine.of(speaker.getKey(), speaker.getValue(), entry);
+                if (include.test(line)) {
+                    out.add(line);
                 }
             }
         }

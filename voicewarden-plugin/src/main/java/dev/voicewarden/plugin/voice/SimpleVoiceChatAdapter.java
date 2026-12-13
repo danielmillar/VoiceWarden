@@ -6,6 +6,8 @@ import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.VoicechatPlugin;
 import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
+import de.maxhenkel.voicechat.api.events.JoinGroupEvent;
+import de.maxhenkel.voicechat.api.events.LeaveGroupEvent;
 import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerDisconnectedEvent;
@@ -128,6 +130,8 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
     public void registerEvents(EventRegistration registration) {
         registration.registerEvent(MicrophonePacketEvent.class, this::onMicrophone, PRIORITY);
         registration.registerEvent(PlayerDisconnectedEvent.class, this::onDisconnect, PRIORITY);
+        registration.registerEvent(JoinGroupEvent.class, this::onJoinGroup, PRIORITY);
+        registration.registerEvent(LeaveGroupEvent.class, this::onLeaveGroup, PRIORITY);
         registration.registerEvent(EntitySoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(LocationalSoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(StaticSoundPacketEvent.class, this::onSound, PRIORITY);
@@ -177,6 +181,29 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
             return;
         }
         sink.playerLeft(event.getPlayerUuid());
+    }
+
+    void onJoinGroup(JoinGroupEvent event) {
+        if (!active) {
+            return;
+        }
+        VoicechatConnection connection = event.getConnection();
+        if (connection == null || connection.getPlayer() == null) {
+            return;
+        }
+        Group group = event.getGroup();
+        sink.voiceGroup(connection.getPlayer().getUuid(), group == null ? null : group.getId());
+    }
+
+    void onLeaveGroup(LeaveGroupEvent event) {
+        if (!active) {
+            return;
+        }
+        VoicechatConnection connection = event.getConnection();
+        if (connection == null || connection.getPlayer() == null) {
+            return;
+        }
+        sink.voiceGroup(connection.getPlayer().getUuid(), null);
     }
 
     void onSound(SoundPacketEvent<?> event) {
