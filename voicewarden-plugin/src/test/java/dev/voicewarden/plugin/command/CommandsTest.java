@@ -255,6 +255,33 @@ class CommandsTest {
     }
 
     @Test
+    void historyQueriesStorageDirectlyForOfflineActiveStrikesOnColdCache() {
+        KnownPlayer offline = players.addOffline("OfflineStriker");
+        storage.recordStrike(StrikeRecord.unsaved(offline.id(), offline.name(), FlagSeverity.MODERATE,
+                "snarfle", "snarfle", START.minusSeconds(30), "server-1"));
+        storage.recordStrike(StrikeRecord.unsaved(offline.id(), offline.name(), FlagSeverity.SEVERE,
+                "zorblax", "zorblax", START.minusSeconds(10), "server-1"));
+
+        StrikeCountCache coldStrikes = new StrikeCountCache(
+                (id, since) -> storage.countActiveStrikes(id, since, true),
+                task -> { },
+                clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+        NativeMuteService coldMutes = new NativeMuteService(config.mutes(), storage, scheduler, players, TestMessages.renderer(),
+                event -> { }, MuteMirror.NONE, coldStrikes, id -> true, clock, "server-1", Logger.getLogger("test"));
+        AdminRuntime coldRuntime = runtime();
+        when(coldRuntime.mutes()).thenReturn(coldMutes);
+        VoiceWardenCommand coldCommand = new VoiceWardenCommand(
+                coldRuntime, players, TestMessages.renderer(), scheduler, clock, Logger.getLogger("test"));
+
+        assertEquals(0, coldMutes.getActiveStrikes(offline.id()), "cold non-blocking cache starts at 0");
+        coldCommand.onCommand(console, command, "vw", new String[] {"history", "OfflineStriker"});
+        List<String> lines = said(console);
+        assertTrue(lines.stream().anyMatch(line -> line.contains("OfflineStriker") && line.contains("Active strikes: 2")),
+                lines.toString());
+        assertEquals(2, coldMutes.getActiveStrikes(offline.id()), "history load should warm the cache");
+    }
+
+    @Test
     void mutesListsActiveMutes() {
         mutes.mutePlayer(target.getUniqueId(), "Target", Duration.ofMinutes(15), "rude", "Admin");
         run(console, "mutes");
@@ -464,43 +491,58 @@ class CommandsTest {
     }
 
     @Test
-    void viewReportOpensPlayersAndReportIdsIncludingFallbackIds() {
+    void viewReportSplitsAdHocPlayerLookupsFromSavedReportAlerts() {
         when(reports.viewReport(any(), anyLong())).thenReturn(CompletableFuture.completedFuture(true));
+        Player reviewer = players.join("Reviewer");
+        when(reviewer.hasPermission(VoiceReportManager.REVIEW_PERMISSION)).thenReturn(true);
         when(regular.hasPermission(VoiceReportManager.ALERTS_PERMISSION)).thenReturn(true);
         ViewReportCommand view = new ViewReportCommand(reports, mutes::resolveTarget, players, TestMessages.renderer(), scheduler);
         KnownPlayer targetKnown = new KnownPlayer(target.getUniqueId(), "Target");
 
-        view.onCommand(regular, command, "vr", new String[] {"Target", "10"});
-        verify(reports).viewTranscript(regular, targetKnown, 10);
-        view.onCommand(regular, command, "vr", new String[] {"Target"});
-        verify(reports).viewTranscript(eq(regular), eq(targetKnown), isNull());
-        view.onCommand(regular, command, "vr", new String[] {"#5"});
-        verify(reports).viewReport(regular, 5L);
-        view.onCommand(regular, command, "vr", new String[] {"-3"});
-        verify(reports).viewReport(regular, -3L);
-        view.onCommand(regular, command, "vr", new String[] {"#-4"});
-        verify(reports).viewReport(regular, -4L);
-        view.onCommand(regular, command, "vr", new String[] {"12"});
-        verify(reports).viewReport(regular, 12L);
+        view.onCommand(reviewer, command, "vr", new String[] {"Target", "10"});
+        verify(reports).viewTranscript(reviewer, targetKnown, 10);
+        view.onCommand(reviewer, command, "vr", new String[] {"Target"});
+        verify(reports).viewTranscript(eq(reviewer), eq(targetKnown), isNull());
+        view.onCommand(reviewer, command, "vr", new String[] {"#5"});
+        verify(reports).viewReport(reviewer, 5L);
+        view.onCommand(reviewer, command, "vr", new String[] {"-3"});
+        verify(reports).viewReport(reviewer, -3L);
+        view.onCommand(reviewer, command, "vr", new String[] {"#-4"});
+        verify(reports).viewReport(reviewer, -4L);
+        view.onCommand(reviewer, command, "vr", new String[] {"12"});
+        verify(reports).viewReport(reviewer, 12L);
 
         KnownPlayer numeric = players.addOffline("1234");
-        view.onCommand(regular, command, "vr", new String[] {"1234"});
-        verify(reports).viewTranscript(eq(regular), eq(numeric), isNull());
-        verify(reports, never()).viewReport(regular, 1234L);
+        view.onCommand(reviewer, command, "vr", new String[] {"1234"});
+        verify(reports).viewTranscript(eq(reviewer), eq(numeric), isNull());
+        verify(reports, never()).viewReport(reviewer, 1234L);
 
-        when(reports.viewReport(regular, 99L)).thenReturn(CompletableFuture.completedFuture(false));
-        view.onCommand(regular, command, "vr", new String[] {"#99"});
-        assertTrue(last(regular).contains("Voice report #99 was not found"));
-        view.onCommand(regular, command, "vr", new String[] {"#abc"});
-        assertTrue(last(regular).contains("#abc is not a number"));
-        view.onCommand(regular, command, "vr", new String[0]);
-        assertTrue(last(regular).contains("Usage: /viewreport"));
+        view.onCommand(regular, command, "vr", new String[] {"#5"});
+        verify(reports).viewReport(regular, 5L);
+        view.onCommand(regular, command, "vr", new String[] {"1234"});
+        verify(reports).viewReport(regular, 1234L);
+        verify(reports, never()).viewTranscript(eq(regular), any(), any());
+
+        clearInvocations(regular);
+        view.onCommand(regular, command, "vr", new String[] {"Target"});
+        assertTrue(last(regular).contains("HOLD UP! You can't do that."));
+        view.onCommand(regular, command, "vr", new String[] {"Target", "720"});
+        assertTrue(last(regular).contains("HOLD UP! You can't do that."));
+        assertEquals(List.of(), view.onTabComplete(regular, command, "vr", new String[] {"T"}));
+
+        when(reports.viewReport(reviewer, 99L)).thenReturn(CompletableFuture.completedFuture(false));
+        view.onCommand(reviewer, command, "vr", new String[] {"#99"});
+        assertTrue(last(reviewer).contains("Voice report #99 was not found"));
+        view.onCommand(reviewer, command, "vr", new String[] {"#abc"});
+        assertTrue(last(reviewer).contains("#abc is not a number"));
+        view.onCommand(reviewer, command, "vr", new String[0]);
+        assertTrue(last(reviewer).contains("Usage: /viewreport"));
 
         Player stranger = players.join("Stranger");
         view.onCommand(stranger, command, "vr", new String[] {"Target"});
         assertTrue(last(stranger).contains("HOLD UP! You can't do that."));
         assertEquals(List.of(), view.onTabComplete(stranger, command, "vr", new String[] {""}));
-        assertEquals(List.of("Target"), view.onTabComplete(regular, command, "vr", new String[] {"T"}));
+        assertEquals(List.of("Target"), view.onTabComplete(reviewer, command, "vr", new String[] {"T"}));
     }
 
     @Test

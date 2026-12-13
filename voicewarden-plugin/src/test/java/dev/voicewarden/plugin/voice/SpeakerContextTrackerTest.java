@@ -138,9 +138,15 @@ class SpeakerContextTrackerTest {
     @Test
     void conversationReturnsOnlyNearbyPeersLinesCappedAndChronological() {
         UUID far = UUID.randomUUID();
-        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
-        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
-        tracker.updatePosition(far, "Far", overworld, 400, 64, 400);
+        clock.advance(Duration.ofSeconds(-55));
+        for (int sec = 0; sec <= 55; sec += 5) {
+            tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+            tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+            tracker.updatePosition(far, "Far", overworld, 400, 64, 400);
+            if (sec < 55) {
+                clock.advance(Duration.ofSeconds(5));
+            }
+        }
         transcripts.append(subject, TranscriptEntry.clean(START.minusSeconds(3), "my own words"));
         transcripts.append(far, TranscriptEntry.clean(START.minusSeconds(4), "too far away"));
         for (int i = 0; i < 6; i++) {
@@ -156,14 +162,113 @@ class SpeakerContextTrackerTest {
 
     @Test
     void recentConversationIsAnchoredAtDetectionAndRunsUntilNow() {
-        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
-        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+        clock.advance(Duration.ofSeconds(-60));
+        for (int sec = 0; sec <= 80; sec += 5) {
+            tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+            tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+            if (sec < 80) {
+                clock.advance(Duration.ofSeconds(5));
+            }
+        }
         transcripts.append(peer, TranscriptEntry.clean(START.minusSeconds(55), "before detection"));
         transcripts.append(peer, TranscriptEntry.clean(START.plusSeconds(20), "while verifying"));
 
         List<ConversationLine> lines = tracker.recentConversation(subject, START, START.plusSeconds(30));
 
         assertEquals(List.of("before detection", "while verifying"), lines.stream().map(ConversationLine::text).toList());
+    }
+
+    @Test
+    void historicalConversationDoesNotInferProximityFromFutureOnlyObservations() {
+        transcripts.append(peer, TranscriptEntry.clean(START.minusSeconds(5), "before either player was tracked"));
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+
+        List<ConversationLine> lines = tracker.conversation(subject, START.minusSeconds(30), START);
+
+        assertEquals(List.of(), lines);
+    }
+
+    @Test
+    void historicalConversationDoesNotBridgeLogoutAbsenceWhenPlayerRejoinsAtSameSpot() {
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+
+        clock.advance(Duration.ofSeconds(5));
+        tracker.forget(subject);
+        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+
+        clock.advance(Duration.ofSeconds(10));
+        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant(), "spoken while subject was offline"));
+
+        clock.advance(Duration.ofSeconds(15));
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", overworld, 2, 64, 2);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant().plusSeconds(2), "spoken after subject rejoined"));
+
+        List<ConversationLine> lines = tracker.conversation(subject, START, clock.instant().plusSeconds(5));
+
+        assertEquals(List.of("spoken after subject rejoined"), lines.stream().map(ConversationLine::text).toList());
+    }
+
+    @Test
+    void gradualMovementDoesNotRewriteHistoricalAnchorCoordinates() {
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", overworld, 0, 64, 0);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant(), "at spawn together"));
+
+        for (int step = 1; step <= 60; step++) {
+            clock.advance(Duration.ofSeconds(1));
+            tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+            tracker.updatePosition(peer, "Peer", overworld, step, 64, 0);
+        }
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant(), "sixty blocks away"));
+
+        List<ConversationLine> lines = tracker.conversation(subject, START, clock.instant().plusSeconds(1));
+
+        assertEquals(List.of("at spawn together"), lines.stream().map(ConversationLine::text).toList());
+    }
+
+    @Test
+    void historicalConversationExcludesEarlierSpeechWhenPeerWasFarAwayOrInAnotherWorld() {
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", nether, 9_000, 64, 9_000);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant().plusSeconds(10), "unrelated nether speech"));
+
+        clock.advance(Duration.ofMinutes(8));
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", overworld, 4, 64, 4);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant().plusSeconds(10), "actual spawn conversation"));
+
+        Instant end = clock.instant().plusSeconds(20);
+        List<ConversationLine> lines = tracker.conversation(subject, START, end);
+
+        assertEquals(List.of("actual spawn conversation"), lines.stream().map(ConversationLine::text).toList());
+    }
+
+    @Test
+    void historicalConversationTracksGroupMembershipAndSurvivesPeerLogoutUntilPruned() {
+        UUID party = UUID.randomUUID();
+        tracker.updatePosition(subject, "Subject", overworld, 0, 64, 0);
+        tracker.updatePosition(peer, "Peer", nether, 5_000, 64, 5_000);
+        tracker.observeGroup(subject, party);
+        tracker.observeGroup(peer, party);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant().plusSeconds(5), "in same party"));
+
+        clock.advance(Duration.ofMinutes(2));
+        tracker.observeGroup(peer, null);
+        transcripts.append(peer, TranscriptEntry.clean(clock.instant().plusSeconds(5), "after leaving party"));
+
+        clock.advance(Duration.ofMinutes(1));
+        tracker.forget(peer);
+
+        List<ConversationLine> lines = tracker.conversation(subject, START, clock.instant());
+        assertEquals(List.of("in same party"), lines.stream().map(ConversationLine::text).toList());
+        assertEquals(Map.of(), tracker.peersOf(subject, clock.instant()));
+
+        tracker.prune(START.plusSeconds(43_200 + 600));
+        assertEquals(List.of(), tracker.conversation(subject, START, clock.instant()));
     }
 
     @Test

@@ -60,7 +60,7 @@ appeal_message: "<primary><b>APPEAL</b></primary> <body>Think this was a mistake
 privacy-join-msg: "<primary><b>NOTICE</b></primary> <body>Voice chat here is transcribed and moderated on this server.<newline>   <muted>Type <accent>/voiceconsent deny</accent> to opt out and disable voice chat."
 
 # Shown by /voiceconsent.
-privacy-msg: "<primary><b>PRIVACY</b></primary> <body>Your voice is transcribed on this server only and audio never leaves it.<newline>   <muted>Transcripts are kept for up to 12 hours for player reports."
+privacy-msg: "<primary><b>PRIVACY</b></primary> <body>Your voice is transcribed on this server for rule moderation.<newline>   <muted>Rolling transcripts expire after 12 hours; flagged incidents and submitted reports are saved for staff review."
 
 # Consent prompts.
 consent:
@@ -76,7 +76,7 @@ consent:
   # Bedrock form shown through Floodgate.
   bedrock:
     title: "Voice chat moderation"
-    content: "Voice chat on this server is transcribed on this server to enforce the rules. Audio never leaves the server."
+    content: "Voice chat on this server is transcribed on-server to enforce the rules. Rolling transcripts expire after 12 hours; flagged incidents and submitted reports are saved for staff review."
     accept_button: "Accept"
     rules_button: "Rules"
     deny_button: "Deny"

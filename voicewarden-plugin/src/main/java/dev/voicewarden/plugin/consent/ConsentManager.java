@@ -143,6 +143,21 @@ public final class ConsentManager implements ConsentView {
             try {
                 store.reset(playerId);
                 lastBlockedNotice.remove(playerId);
+                TaskHandle pending = scheduledPrompts.remove(playerId);
+                if (pending != null) {
+                    pending.cancel();
+                }
+                players.online(playerId).ifPresent(player -> scheduler.runForEntity(player, () -> {
+                    if (!player.isOnline() || player.hasPermission(VoiceBackendManager.BYPASS_PERMISSION)
+                            || !needsPrompt(playerId)) {
+                        return;
+                    }
+                    if (config.mode() == ConsentConfig.Mode.NOTICE) {
+                        player.sendMessage(messages.render(MessageKey.PRIVACY_JOIN_MSG, player, Map.of()));
+                    } else {
+                        openPrompt(player);
+                    }
+                }));
                 future.complete(null);
             } catch (IOException e) {
                 logger.log(Level.WARNING, "Could not reset voice consent for " + playerId + " in " + store.file(), e);
@@ -340,11 +355,20 @@ public final class ConsentManager implements ConsentView {
         });
     }
 
-    private static void closeConsentMenu(Player player) {
-        InventoryView view = player.getOpenInventory();
-        if (view != null && view.getTopInventory().getHolder(false) instanceof ConsentMenuHolder) {
-            player.closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+    private void closeConsentMenu(Player player) {
+        InventoryView current = player.getOpenInventory();
+        if (current == null || !(current.getTopInventory().getHolder(false) instanceof ConsentMenuHolder expected)) {
+            return;
         }
+        scheduler.runForEntity(player, () -> {
+            if (!player.isOnline()) {
+                return;
+            }
+            InventoryView view = player.getOpenInventory();
+            if (view != null && view.getTopInventory().getHolder(false) == expected) {
+                player.closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+            }
+        });
     }
 
     private boolean previouslyDenied(UUID playerId) {

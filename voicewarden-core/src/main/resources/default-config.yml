@@ -1,5 +1,5 @@
 # VoiceWarden configuration.
-# All speech processing runs on this server. Audio never leaves the Minecraft host.
+# All speech processing runs on this server. Audio stays on the host unless Discord clip uploads are enabled.
 # New options are added here automatically on upgrade. Your comments and values are kept.
 
 # Schema version of this file. VoiceWarden manages it. Do not edit.
@@ -342,8 +342,8 @@ voice_report:
   staff_chat_full_transcript: false
   # Discord webhook for voice reports. Leave empty to disable.
   webhook_url: ""
-  # Attach a playable clip of the reported player's recent voice to the report webhook.
-  include_audio: true
+  # Attach a playable clip of the reported player's recent voice to the report webhook (opt-in; sends audio clips to Discord).
+  include_audio: false
   # Seconds of recent voice kept in memory per speaker for report clips (0 to 120). 0 turns capture off.
   audio_buffer_seconds: 45
 

@@ -626,6 +626,65 @@ class NativeMuteServiceTest {
         assertEquals(0, cache.count(player));
     }
 
+    @Test
+    void strikeCountCacheLoadDoesNotOverwriteConcurrentPutForgetOrWindowChange() throws Exception {
+        UUID pPut = UUID.randomUUID();
+        UUID pForget = UUID.randomUUID();
+        UUID pWindow = UUID.randomUUID();
+        java.util.concurrent.CountDownLatch inLoader = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseLoader = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> entered = new java.util.concurrent.atomic.AtomicReference<>(inLoader);
+        java.util.concurrent.atomic.AtomicReference<java.util.concurrent.CountDownLatch> release = new java.util.concurrent.atomic.AtomicReference<>(releaseLoader);
+        java.util.concurrent.atomic.AtomicInteger dbValue = new java.util.concurrent.atomic.AtomicInteger(3);
+        List<Runnable> queued = new ArrayList<>();
+        StrikeCountCache cache = new StrikeCountCache((id, since) -> {
+            entered.get().countDown();
+            try {
+                assertTrue(release.get().await(5, java.util.concurrent.TimeUnit.SECONDS));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return dbValue.get();
+        }, queued::add, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<Integer> loadPut = pool.submit(() -> cache.load(pPut));
+            assertTrue(inLoader.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            cache.put(pPut, 0);
+            releaseLoader.countDown();
+            assertEquals(3, loadPut.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, cache.count(pPut), "in-flight load must not overwrite concurrent put()");
+
+            java.util.concurrent.CountDownLatch entered2 = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch release2 = new java.util.concurrent.CountDownLatch(1);
+            entered.set(entered2);
+            release.set(release2);
+            dbValue.set(4);
+            java.util.concurrent.Future<Integer> loadForget = pool.submit(() -> cache.load(pForget));
+            assertTrue(entered2.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            cache.forget(pForget);
+            release2.countDown();
+            assertEquals(4, loadForget.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, cache.count(pForget), "in-flight load must not resurrect a forgotten slot");
+
+            java.util.concurrent.CountDownLatch entered3 = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch release3 = new java.util.concurrent.CountDownLatch(1);
+            entered.set(entered3);
+            release.set(release3);
+            dbValue.set(7);
+            java.util.concurrent.Future<Integer> loadWindow = pool.submit(() -> cache.load(pWindow));
+            assertTrue(entered3.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            cache.setWindow(Duration.ofMinutes(20));
+            release3.countDown();
+            assertEquals(7, loadWindow.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(0, cache.count(pWindow), "in-flight load must not populate cache after setWindow()");
+        } finally {
+            release.get().countDown();
+            pool.shutdownNow();
+        }
+    }
+
     static final class RecordingMirror implements MuteMirror {
         final List<String> calls = new ArrayList<>();
         private final boolean available;

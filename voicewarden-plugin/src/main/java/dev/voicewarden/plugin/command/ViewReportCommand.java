@@ -43,7 +43,9 @@ public final class ViewReportCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
-        if (!Replies.allowed(sender, VoiceReportManager.REVIEW_PERMISSION, VoiceReportManager.ALERTS_PERMISSION)) {
+        boolean canReview = Replies.allowed(sender, VoiceReportManager.REVIEW_PERMISSION);
+        boolean canAlerts = Replies.allowed(sender, VoiceReportManager.ALERTS_PERMISSION);
+        if (!canReview && !canAlerts) {
             replies.send(sender, MessageKey.COMMANDS_NO_PERMISSION);
             return true;
         }
@@ -56,8 +58,9 @@ public final class ViewReportCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         String first = args[0];
-        Optional<KnownPlayer> target = Replies.looksLikeReportId(first) ? Optional.empty() : resolver.apply(first);
-        if (target.isEmpty() && args.length == 1 && (Replies.looksLikeReportId(first) || Replies.parseReportId(first).isPresent())) {
+        boolean reportIdSyntax = args.length == 1 && (Replies.looksLikeReportId(first) || Replies.parseReportId(first).isPresent());
+        Optional<KnownPlayer> target = (!canReview || Replies.looksLikeReportId(first)) ? Optional.empty() : resolver.apply(first);
+        if (target.isEmpty() && reportIdSyntax) {
             OptionalLong id = Replies.parseReportId(first);
             if (id.isEmpty()) {
                 replies.send(sender, MessageKey.COMMANDS_INVALID_NUMBER, Map.of("input", first));
@@ -69,6 +72,10 @@ public final class ViewReportCommand implements CommandExecutor, TabCompleter {
                     replies.template(sender, NOT_FOUND, Map.of("id", Long.toString(reportId)));
                 }
             });
+            return true;
+        }
+        if (!canReview) {
+            replies.send(sender, MessageKey.COMMANDS_NO_PERMISSION);
             return true;
         }
         if (target.isEmpty()) {
@@ -90,7 +97,7 @@ public final class ViewReportCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command, @NotNull String alias, @NotNull String[] args) {
-        if (!Replies.allowed(sender, VoiceReportManager.REVIEW_PERMISSION, VoiceReportManager.ALERTS_PERMISSION)) {
+        if (!Replies.allowed(sender, VoiceReportManager.REVIEW_PERMISSION)) {
             return List.of();
         }
         if (args.length == 1) {

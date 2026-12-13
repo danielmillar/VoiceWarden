@@ -247,6 +247,10 @@ public final class NativeMuteService implements VoiceWardenAPI {
         return strikes.count(playerId);
     }
 
+    public int loadActiveStrikes(UUID playerId) {
+        return strikes.load(playerId);
+    }
+
     @Override
     public boolean hasConsent(UUID playerId) {
         return consent.test(playerId);

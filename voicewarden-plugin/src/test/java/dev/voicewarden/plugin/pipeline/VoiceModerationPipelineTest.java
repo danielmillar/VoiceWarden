@@ -216,16 +216,27 @@ class VoiceModerationPipelineTest {
         UUID world = UUID.randomUUID();
         UUID nearbyId = UUID.randomUUID();
         UUID farId = UUID.randomUUID();
-        speakers.updatePosition(speakerId, "Speaker", world, 0, 64, 0);
-        speakers.updatePosition(nearbyId, "Nearby", world, 10, 64, 10);
-        speakers.updatePosition(farId, "Far", world, 500, 64, 500);
+        clock.advance(Duration.ofSeconds(-55));
+        for (int sec = 0; sec <= 55; sec += 5) {
+            speakers.updatePosition(speakerId, "Speaker", world, 0, 64, 0);
+            speakers.updatePosition(nearbyId, "Nearby", world, 10, 64, 10);
+            speakers.updatePosition(farId, "Far", world, 500, 64, 500);
+            if (sec < 55) {
+                clock.advance(Duration.ofSeconds(5));
+            }
+        }
         transcripts.append(nearbyId, TranscriptEntry.clean(START.minusSeconds(50), "who took my diamonds"));
         transcripts.append(farId, TranscriptEntry.clean(START.minusSeconds(30), "nobody can hear me"));
         transcripts.append(speakerId, TranscriptEntry.clean(START.minusSeconds(20), "it was not me"));
 
         speak();
         pipeline.onTranscript(live(speakerId, "you zorblax"));
-        clock.advance(Duration.ofSeconds(25));
+        for (int sec = 5; sec <= 25; sec += 5) {
+            clock.advance(Duration.ofSeconds(5));
+            speakers.updatePosition(speakerId, "Speaker", world, 0, 64, 0);
+            speakers.updatePosition(nearbyId, "Nearby", world, 10, 64, 10);
+            speakers.updatePosition(farId, "Far", world, 500, 64, 500);
+        }
         transcripts.append(nearbyId, TranscriptEntry.clean(clock.instant().minusSeconds(1), "calm down"));
         pipeline.onTranscript(verification(speakerId, ConfirmationState.CONFIRMED, "you zorblax"));
 

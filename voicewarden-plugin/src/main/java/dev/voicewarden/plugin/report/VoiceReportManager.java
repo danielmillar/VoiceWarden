@@ -41,6 +41,8 @@ import net.kyori.adventure.inventory.Book;
 import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.inventory.InventoryView;
 import org.jetbrains.annotations.Nullable;
 
 public final class VoiceReportManager {
@@ -164,7 +166,8 @@ public final class VoiceReportManager {
                     Map.of("seconds", Long.toString(secondsLeft)));
         }
         int minutes = resolveMinutes(requestedMinutes);
-        Map<String, String> values = Map.of("player", target.name(), "minutes", Integer.toString(minutes), "reporter", reporter.getName());
+        String reporterName = reporter.getName();
+        Map<String, String> values = Map.of("player", target.name(), "minutes", Integer.toString(minutes), "reporter", reporterName);
         Instant at = clock.instant();
         List<TranscriptEntry> own = transcripts.getRecent(target.id(), minutes, at);
         boolean captureAudio = current.audioCaptureEnabled();
@@ -174,16 +177,11 @@ public final class VoiceReportManager {
         if (own.isEmpty() && !(captureAudio && recentAudio.hasAudio(target.id(), audioWindow, now))) {
             return reply(reporter, Outcome.of(Status.NO_TRANSCRIPT), MessageKey.REPORT_NO_TRANSCRIPT, values);
         }
-        List<ConversationLine> nearby = speakers.conversation(target.id(), at.minus(requestedWindow), at);
-        List<TranscriptLine> lines = TranscriptLine.interleave(own, nearby, zone);
-        String ownSnapshot = TranscriptLine.toSnapshot(TranscriptLine.of(own, zone));
         CooldownClaim claim = claimCooldown(reporterId, now, current.cooldownSeconds());
         if (claim == null) {
             long left = cooldownSecondsLeft(reporterId, now, current.cooldownSeconds());
             return reply(reporter, new Outcome(Status.COOLDOWN, null, left), MessageKey.REPORT_COOLDOWN, Map.of("seconds", Long.toString(left)));
         }
-        VoiceReportRecord unsaved = VoiceReportRecord.open(reporterId, reporter.getName(), target.id(), target.name(), minutes,
-                TranscriptLine.toSnapshot(lines), at, serverId);
         return CompletableFuture.supplyAsync(() -> {
             int max = current.maxConcurrentReports();
             if (captureAudio && atReportLimit(reporterId, max)) {
@@ -195,6 +193,11 @@ public final class VoiceReportManager {
                 lastReportClaims.remove(reporterId, claim);
                 return Outcome.of(Status.NO_TRANSCRIPT);
             }
+            List<ConversationLine> nearby = speakers.conversation(target.id(), at.minus(requestedWindow), at);
+            List<TranscriptLine> lines = TranscriptLine.interleave(own, nearby, zone);
+            String ownSnapshot = TranscriptLine.toSnapshot(TranscriptLine.of(own, zone));
+            VoiceReportRecord unsaved = VoiceReportRecord.open(reporterId, reporterName, target.id(), target.name(), minutes,
+                    TranscriptLine.toSnapshot(lines), at, serverId);
             VoiceReportRecord saved;
             ReentrantLock lock = reporterLock(reporterId);
             lock.lock();
@@ -213,7 +216,7 @@ public final class VoiceReportManager {
             return new Outcome(Status.SUBMITTED, saved, 0);
         }, async).exceptionally(error -> {
             lastReportClaims.remove(reporterId, claim);
-            logger.log(Level.WARNING, "Could not save a voice report from " + reporter.getName(), error);
+            logger.log(Level.WARNING, "Could not save a voice report from " + reporterName, error);
             return Outcome.of(Status.FAILED);
         }).thenApply(outcome -> {
             switch (outcome.status()) {
@@ -252,10 +255,22 @@ public final class VoiceReportManager {
         switch (holder.stage()) {
             case PICK_TARGET -> holder.targetAt(slot).ifPresent(target -> openWindowMenu(reporter, target));
             case PICK_WINDOW -> holder.minutesAt(slot).ifPresent(minutes -> holder.target().ifPresent(target -> {
-                reporter.closeInventory();
+                closeReportMenu(reporter, holder);
                 submit(reporter, target, minutes);
             }));
         }
+    }
+
+    private void closeReportMenu(Player reporter, ReportMenuHolder expectedHolder) {
+        scheduler.runForEntity(reporter, () -> {
+            if (!reporter.isOnline()) {
+                return;
+            }
+            InventoryView view = reporter.getOpenInventory();
+            if (view != null && view.getTopInventory().getHolder(false) == expectedHolder) {
+                reporter.closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+            }
+        });
     }
 
     public void viewTranscript(Player viewer, KnownPlayer target, @Nullable Integer requestedMinutes) {

@@ -46,6 +46,9 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryView;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -263,9 +266,18 @@ class VoiceReportManagerTest {
 
     @Test
     void reportSnapshotInterleavesNearbySpeakersLabelledByName() {
-        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+        clock.advance(Duration.ofSeconds(-100));
         Player nearby = standingAt("Nearby", 5, 5);
         Player far = standingAt("Far", 900, 900);
+        for (int sec = 0; sec <= 100; sec += 5) {
+            speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+            speakers.updatePosition(nearby.getUniqueId(), "Nearby", world, 5, 64, 5);
+            speakers.updatePosition(far.getUniqueId(), "Far", world, 900, 64, 900);
+            if (sec < 100) {
+                clock.advance(Duration.ofSeconds(5));
+            }
+        }
+
         said(nearby, "who took my diamonds", Duration.ofSeconds(90));
         said(target, "not me", Duration.ofSeconds(60));
         buffer.append(nearby.getUniqueId(), TranscriptEntry.flagged(START.minusSeconds(30), "liar", FlagSeverity.MILD));
@@ -283,6 +295,48 @@ class VoiceReportManagerTest {
         assertEquals("[11:59:00] not me\n[11:59:50] bad words", webhook.transcript());
         assertEquals(List.of("who took my diamonds", "liar"), webhook.contextLines().stream().map(ConversationLine::text).toList());
         assertEquals(saved, webhook.report());
+    }
+
+    @Test
+    void historicalContextAssemblyRunsOnTheAsyncWorkerNotTheCallingThread() {
+        ManualScheduler deferred = new ManualScheduler().deferAsync();
+        VoiceReportManager reports = manager(config(true, 0, 0, false), deferred);
+        clock.advance(Duration.ofSeconds(-10));
+        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+        Player nearby = standingAt("Nearby", 4, 4);
+        clock.advance(Duration.ofSeconds(10));
+        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+        speakers.updatePosition(nearby.getUniqueId(), "Nearby", world, 4, 64, 4);
+        said(target, "reported line", Duration.ofSeconds(5));
+
+        CompletableFuture<VoiceReportManager.Outcome> pending = reports.submit(reporter, targetKnown, 5);
+        assertFalse(pending.isDone());
+        said(nearby, "arrived before async worker ran", Duration.ofSeconds(6));
+
+        deferred.runPending();
+        VoiceReportRecord saved = pending.join().report();
+        assertTrue(saved.transcriptSnapshot().contains("arrived before async worker ran"), saved.transcriptSnapshot());
+    }
+
+    @Test
+    void reportContextExcludesEarlierSpeechWhenPeerWasFarAwayBeforeApproaching() {
+        Player traveler = players.join("Traveler");
+        clock.advance(Duration.ofMinutes(-8));
+        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+        speakers.updatePosition(traveler.getUniqueId(), "Traveler", world, 900, 64, 900);
+        buffer.append(traveler.getUniqueId(), TranscriptEntry.clean(clock.instant().plusSeconds(10), "unrelated earlier hub chat"));
+
+        clock.advance(Duration.ofMinutes(7));
+        speakers.updatePosition(target.getUniqueId(), "Target", world, 0, 64, 0);
+        speakers.updatePosition(traveler.getUniqueId(), "Traveler", world, 4, 64, 4);
+        buffer.append(traveler.getUniqueId(), TranscriptEntry.clean(clock.instant().plusSeconds(10), "actual nearby reply"));
+        buffer.append(target.getUniqueId(), TranscriptEntry.clean(clock.instant().plusSeconds(20), "reported line"));
+
+        clock.advance(Duration.ofMinutes(1));
+        VoiceReportRecord saved = manager(config(true, 0, 0, false)).submit(reporter, targetKnown, 10).join().report();
+
+        assertTrue(saved.transcriptSnapshot().contains("actual nearby reply"), saved.transcriptSnapshot());
+        assertFalse(saved.transcriptSnapshot().contains("unrelated earlier hub chat"), saved.transcriptSnapshot());
     }
 
     @Test
@@ -471,9 +525,38 @@ class VoiceReportManagerTest {
         assertEquals(ReportMenuHolder.Stage.PICK_WINDOW, windows.stage());
         assertEquals(List.of(1, 5, 10, 15), menus.lastMinutes);
 
+        InventoryView view = mock(InventoryView.class);
+        Inventory top = mock(Inventory.class);
+        when(top.getHolder(false)).thenReturn(windows);
+        when(view.getTopInventory()).thenReturn(top);
+        when(reporter.getOpenInventory()).thenReturn(view);
+
         reports.onMenuClick(reporter, windows, 2);
-        verify(reporter).closeInventory();
+        verify(reporter).closeInventory(InventoryCloseEvent.Reason.PLUGIN);
         assertEquals(10, storage.findReports(true, 10).get(0).windowMinutes());
+    }
+
+    @Test
+    void guiMenuClickDefersInventoryCloseUntilEntityTick() {
+        said(target, "hello", Duration.ofSeconds(10));
+        ManualScheduler deferred = new ManualScheduler().deferEntity();
+        VoiceReportManager reports = new VoiceReportManager(
+                config(true, 0, 0, false), buffer, recentAudio, decoders, speakers, storage,
+                payload -> CompletableFuture.completedFuture(null), deferred, players,
+                TestMessages.renderer(), menus, clock, ZoneOffset.UTC, "srv-1", Logger.getLogger("test"));
+        ReportMenuHolder windows = ReportMenuHolder.windows(targetKnown, List.of(1, 5, 10, 15));
+        InventoryView view = mock(InventoryView.class);
+        Inventory top = mock(Inventory.class);
+        when(top.getHolder(false)).thenReturn(windows);
+        when(view.getTopInventory()).thenReturn(top);
+        when(reporter.getOpenInventory()).thenReturn(view);
+
+        reports.onMenuClick(reporter, windows, 2);
+        verify(reporter, never()).closeInventory();
+        verify(reporter, never()).closeInventory(any(InventoryCloseEvent.Reason.class));
+
+        deferred.runPending();
+        verify(reporter).closeInventory(InventoryCloseEvent.Reason.PLUGIN);
     }
 
     @Test

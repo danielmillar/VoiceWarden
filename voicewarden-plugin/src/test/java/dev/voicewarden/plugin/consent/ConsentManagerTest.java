@@ -395,6 +395,56 @@ class ConsentManagerTest {
         assertEquals(ConsentStatus.PENDING, consent.status(steve.getUniqueId()));
     }
 
+    @Test
+    void resettingConsentRepromptsOnlinePlayerImmediately() {
+        ConsentManager consent = manager(config(true, Mode.GUI, OnDeny.IGNORE, 1));
+        Player steve = players.join("Steve");
+        consent.accept(steve);
+        assertEquals(ConsentStatus.ACCEPTED, consent.status(steve.getUniqueId()));
+        javaMenu.opened.clear();
+
+        consent.reset(steve.getUniqueId()).join();
+
+        assertEquals(ConsentStatus.PENDING, consent.status(steve.getUniqueId()));
+        assertEquals(List.of(steve), javaMenu.opened, "resetting an online player's consent must re-open the prompt");
+    }
+
+    @Test
+    void consentMenuClicksDeferClosingInventoryUntilEntityTick() {
+        ManualScheduler deferred = new ManualScheduler().deferEntity();
+        store = new ConsentStore(dir.resolve("consent.properties"));
+        ConsentManager consent = new ConsentManager(store, config(true, Mode.GUI, OnDeny.IGNORE, 1),
+                deferred, players, TestMessages.renderer(), javaMenu::open, bedrock, clock, deniedCallbacks::add, Logger.getLogger("test"));
+        ConsentMenuListener listener = new ConsentMenuListener(consent);
+        Player steve = players.join("Steve");
+        showingConsentMenu(steve);
+
+        listener.onClick(click(steve, ConsentMenuHolder.ACCEPT_SLOT, 1));
+        verify(steve, never()).closeInventory(any(InventoryCloseEvent.Reason.class));
+        verify(steve, never()).closeInventory();
+
+        deferred.runPending();
+        verify(steve).closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+
+        Player alex = players.join("Alex");
+        showingConsentMenu(alex);
+        listener.onClick(click(alex, ConsentMenuHolder.RULES_SLOT, 1));
+        verify(alex, never()).closeInventory(any(InventoryCloseEvent.Reason.class));
+        InventoryView otherMenu = mock(InventoryView.class);
+        Inventory otherTop = mock(Inventory.class);
+        when(otherMenu.getTopInventory()).thenReturn(otherTop);
+        when(alex.getOpenInventory()).thenReturn(otherMenu);
+        deferred.runPending();
+        verify(alex, never()).closeInventory(any(InventoryCloseEvent.Reason.class));
+
+        Player sam = players.join("Sam");
+        showingConsentMenu(sam);
+        listener.onClick(click(sam, ConsentMenuHolder.RULES_SLOT, 1));
+        showingConsentMenu(sam);
+        deferred.runPending();
+        verify(sam, never()).closeInventory(any(InventoryCloseEvent.Reason.class));
+    }
+
     private static InventoryClickEvent click(Player player, int rawSlot) {
         return click(player, rawSlot, 0);
     }
