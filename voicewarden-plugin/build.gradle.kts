@@ -1,4 +1,5 @@
-import java.util.zip.ZipFile
+import java.security.MessageDigest
+import java.util.jar.JarFile
 
 plugins {
     alias(libs.plugins.shadow)
@@ -45,49 +46,160 @@ val stageEngineBinary by tasks.registering(Sync::class) {
 tasks.shadowJar {
     archiveBaseName.set("VoiceWarden")
     archiveClassifier.set("")
+    manifest {
+        attributes["Multi-Release"] = "true"
+    }
     from(stageEngineBinary) {
         into("META-INF")
+    }
+    dependencies {
+        exclude(dependency("org.xerial:sqlite-jdbc"))
+        exclude(dependency("org.yaml:snakeyaml"))
+        exclude(dependency("org.slf4j:slf4j-api"))
     }
     relocate("com.zaxxer.hikari", "dev.voicewarden.libs.hikari")
     relocate("io.github.jaredmdobson", "dev.voicewarden.libs.concentus")
     relocate("com.google.gson", "dev.voicewarden.libs.gson")
+    relocate("com.google.errorprone", "dev.voicewarden.libs.errorprone")
+    relocate("com.mysql", "dev.voicewarden.libs.mysql")
+    relocate("com.google.protobuf", "dev.voicewarden.libs.protobuf")
+    relocate("org.mariadb", "dev.voicewarden.libs.mariadb")
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    exclude("module-info.class", "META-INF/versions/*/module-info.class")
+    exclude("google/protobuf/**")
     mergeServiceFiles()
 }
 
 val verifyShadowJar by tasks.registering {
     group = "verification"
-    description = "Verify shaded relocations and bundled engine binary in the plugin jar."
-    dependsOn(tasks.shadowJar)
+    description = "Verify shaded relocations, absence of leaked packages, and bundled engine binary in the plugin jar."
+    dependsOn(tasks.shadowJar, ":voicewarden-engine:verifyEngineShadowJar")
     val jarFile = tasks.shadowJar.flatMap { it.archiveFile }
+    val engineJarFile = project(":voicewarden-engine").tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar")
+        .flatMap { it.archiveFile }
     inputs.file(jarFile)
+    inputs.file(engineJarFile)
     doLast {
         val file = jarFile.get().asFile
-        ZipFile(file).use { zip ->
-            val engineEntry = zip.getEntry("META-INF/voicewarden-engine.jar.bin")
+        val expectedEngineFile = engineJarFile.get().asFile
+        val maxJarBytes = 20L * 1024L * 1024L
+        if (file.length() >= maxJarBytes) {
+            throw GradleException(
+                "${file.name} is ${file.length() / (1024 * 1024)} MiB, exceeding the 20 MiB budget.",
+            )
+        }
+        JarFile(file).use { jar ->
+            if (jar.manifest?.mainAttributes?.getValue("Multi-Release") != "true") {
+                throw GradleException("${file.name} manifest must declare Multi-Release: true for relocated multi-release dependencies.")
+            }
+            val engineEntry = jar.getEntry("META-INF/voicewarden-engine.jar.bin")
             if (engineEntry == null || engineEntry.size <= 0L) {
                 throw GradleException(
                     "Shaded plugin jar is missing META-INF/voicewarden-engine.jar.bin. " +
                         "Keep stageEngineBinary wired into shadowJar in voicewarden-plugin/build.gradle.kts.",
                 )
             }
-            val names = zip.entries().asSequence().map { it.name }.toList()
+            val expectedDigest = MessageDigest.getInstance("SHA-256").digest(expectedEngineFile.readBytes())
+            val embeddedDigest = jar.getInputStream(engineEntry).use { input ->
+                MessageDigest.getInstance("SHA-256").digest(input.readAllBytes())
+            }
+            if (!expectedDigest.contentEquals(embeddedDigest)) {
+                throw GradleException(
+                    "META-INF/voicewarden-engine.jar.bin in ${file.name} does not match verified ${expectedEngineFile.name}.",
+                )
+            }
+            val names = jar.entries().asSequence().filter { !it.isDirectory }.map { it.name }.toList()
+            val nameSet = names.toSet()
+            val normalizedNames = names.map { it.replace(Regex("^META-INF/versions/\\d+/"), "") }
+            val normalizedSet = normalizedNames.toSet()
             val relocations = listOf(
                 "com/zaxxer/hikari/" to "dev/voicewarden/libs/hikari/",
                 "io/github/jaredmdobson/" to "dev/voicewarden/libs/concentus/",
                 "com/google/gson/" to "dev/voicewarden/libs/gson/",
+                "com/google/errorprone/" to "dev/voicewarden/libs/errorprone/",
+                "com/mysql/" to "dev/voicewarden/libs/mysql/",
+                "com/google/protobuf/" to "dev/voicewarden/libs/protobuf/",
+                "org/mariadb/" to "dev/voicewarden/libs/mariadb/",
             )
             for ((original, relocated) in relocations) {
-                if (names.any { it.startsWith(original) }) {
+                if (normalizedNames.any { it.startsWith(original) }) {
                     throw GradleException(
                         "Unrelocated dependency '$original' leaked into ${file.name}. " +
                             "Relocate it under '$relocated' in voicewarden-plugin/build.gradle.kts so it cannot collide with other plugins.",
                     )
                 }
-                if (names.none { it.startsWith(relocated) }) {
+                if (normalizedNames.none { it.startsWith(relocated) }) {
                     throw GradleException(
                         "Expected relocated package '$relocated' is missing from ${file.name}. " +
                             "Check shadowJar relocation rules in voicewarden-plugin/build.gradle.kts.",
+                    )
+                }
+            }
+            val providedByPaper = listOf("org/sqlite/", "org/yaml/snakeyaml/", "org/slf4j/")
+            for (provided in providedByPaper) {
+                val leaked = normalizedNames.firstOrNull { it.startsWith(provided) }
+                if (leaked != null) {
+                    throw GradleException(
+                        "Paper-provided dependency '$leaked' leaked into ${file.name}. Exclude it from shadowJar.",
+                    )
+                }
+            }
+            val unexpectedClasses = normalizedNames
+                .filter { it.endsWith(".class") }
+                .filter { !it.startsWith("dev/voicewarden/") }
+            if (unexpectedClasses.isNotEmpty()) {
+                throw GradleException(
+                    "Unrelocated classes leaked into ${file.name}: ${unexpectedClasses.take(10)}",
+                )
+            }
+            fun readServiceProviders(descriptor: String): List<String> {
+                val entry = jar.getEntry(descriptor)
+                    ?: throw GradleException("Required service descriptor '$descriptor' is missing from ${file.name}.")
+                val providers = jar.getInputStream(entry).bufferedReader().readLines()
+                    .map { it.substringBefore('#').trim() }
+                    .filter { it.isNotEmpty() }
+                if (providers.isEmpty()) {
+                    throw GradleException("Service descriptor '$descriptor' in ${file.name} is empty.")
+                }
+                for (provider in providers) {
+                    val classPath = provider.replace('.', '/') + ".class"
+                    if (classPath !in nameSet && classPath !in normalizedSet) {
+                        throw GradleException(
+                            "Service descriptor '$descriptor' references missing class '$provider' in ${file.name}.",
+                        )
+                    }
+                }
+                return providers
+            }
+
+            val drivers = readServiceProviders("META-INF/services/java.sql.Driver")
+            val unrelocatedDrivers = drivers.filter { !it.startsWith("dev.voicewarden.libs.") }
+            if (unrelocatedDrivers.isNotEmpty()) {
+                throw GradleException(
+                    "Unrelocated JDBC drivers in META-INF/services/java.sql.Driver: $unrelocatedDrivers",
+                )
+            }
+            val requiredDrivers = setOf(
+                "dev.voicewarden.libs.mysql.cj.jdbc.Driver",
+                "dev.voicewarden.libs.mariadb.jdbc.Driver",
+            )
+            if (!drivers.containsAll(requiredDrivers)) {
+                throw GradleException(
+                    "META-INF/services/java.sql.Driver must contain $requiredDrivers, found $drivers.",
+                )
+            }
+            val mariaServices = listOf(
+                "META-INF/services/dev.voicewarden.libs.mariadb.jdbc.plugin.AuthenticationPluginFactory",
+                "META-INF/services/dev.voicewarden.libs.mariadb.jdbc.plugin.Codec",
+                "META-INF/services/dev.voicewarden.libs.mariadb.jdbc.plugin.CredentialPlugin",
+                "META-INF/services/dev.voicewarden.libs.mariadb.jdbc.plugin.TlsSocketPlugin",
+            )
+            for (descriptor in mariaServices) {
+                val providers = readServiceProviders(descriptor)
+                val unrelocated = providers.filter { !it.startsWith("dev.voicewarden.libs.mariadb.") }
+                if (unrelocated.isNotEmpty()) {
+                    throw GradleException(
+                        "Service descriptor '$descriptor' has unrelocated providers: $unrelocated",
                     )
                 }
             }
@@ -126,7 +238,6 @@ hangarPublish {
         changelog.set(providers.environmentVariable("RELEASE_CHANGELOG").orElse(""))
         platforms {
             paper {
-                // VoiceWarden's shaded JAR (~45 MB with bundled engine) exceeds Hangar's 20 MB upload cap.
                 url.set(
                     "https://github.com/danielmillar/VoiceWarden/releases/download/" +
                         "v$releaseVersion/VoiceWarden-$releaseVersion.jar",
