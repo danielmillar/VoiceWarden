@@ -60,11 +60,15 @@ import dev.voicewarden.plugin.voice.VoicePacketPolicy;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Driver;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.Enumeration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -260,6 +264,22 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         }
         quietly("close the Discord client", discord, DiscordWebhookClient::close);
         quietly("close storage", storage, ResilientStorageManager::close);
+        quietly("deregister bundled JDBC drivers", this::deregisterOwnedJdbcDrivers);
+    }
+
+    private void deregisterOwnedJdbcDrivers() {
+        ClassLoader ownLoader = VoiceWardenPlugin.class.getClassLoader();
+        Enumeration<Driver> drivers = DriverManager.getDrivers();
+        while (drivers.hasMoreElements()) {
+            Driver driver = drivers.nextElement();
+            if (driver.getClass().getClassLoader() == ownLoader) {
+                try {
+                    DriverManager.deregisterDriver(driver);
+                } catch (SQLException e) {
+                    getLogger().log(Level.WARNING, "Could not deregister JDBC driver " + driver.getClass().getName(), e);
+                }
+            }
+        }
     }
 
     @Override
