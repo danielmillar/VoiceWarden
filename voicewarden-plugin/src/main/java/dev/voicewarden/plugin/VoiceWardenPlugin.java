@@ -66,7 +66,6 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -331,8 +330,13 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             if (!previous.serverId().equals(next.serverId())) {
                 notes.add("server_id changed. Restart the server so mutes and reports use the new id.");
             }
-            if (ConfigBridges.engineRestartNeeded(previous, next) || supervisor == null) {
-                notes.add("Restarting the speech engine with the new settings.");
+            EngineProcessSupervisor currentSupervisor = supervisor;
+            EngineProcessSupervisor.State supervisorState = currentSupervisor == null ? null : currentSupervisor.state();
+            boolean engineConfigChanged = ConfigBridges.engineRestartNeeded(previous, next);
+            if (ConfigBridges.engineRestartNeeded(previous, next, supervisorState)) {
+                notes.add(engineConfigChanged
+                        ? "Restarting the speech engine with the new settings."
+                        : "Restarting the stopped speech engine.");
                 long gen = engineGeneration.incrementAndGet();
                 scheduler.runAsync(() -> startEngine(next, false, gen));
             }
@@ -382,7 +386,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             return engineState;
         }
         String pid = current.pid().isPresent() ? ", pid " + current.pid().getAsLong() : "";
-        return current.state().name().toLowerCase(Locale.ROOT) + pid + ", " + current.restartCount() + " restarts";
+        return current.state().label() + pid + ", " + current.restartCount() + " restarts";
     }
 
     @Override
@@ -552,6 +556,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         @Override
         public void onDisconnected(Throwable cause) {
             ifCurrent(() -> pipeline.onDisconnected(cause));
+        }
+
+        @Override
+        public void onEngineLoading(EngineClient engineClient, long pid) {
+            ifCurrent(() -> pipeline.onEngineLoading(engineClient, pid));
         }
 
         @Override

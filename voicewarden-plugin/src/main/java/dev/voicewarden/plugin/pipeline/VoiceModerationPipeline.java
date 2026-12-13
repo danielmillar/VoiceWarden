@@ -204,6 +204,10 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         }
 
         public String summary(boolean engineConnected) {
+            return summary(engineConnected, false);
+        }
+
+        public String summary(boolean engineConnected, boolean engineLoading) {
             List<String> enabled = new ArrayList<>(4);
             if (micSpam) enabled.add("mic spam");
             if (soundboard) enabled.add("soundboard");
@@ -217,7 +221,8 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 return joined;
             }
             if (!engineConnected) {
-                return joined + " (engine disconnected; " + taggingModel + " inactive)";
+                String state = engineLoading ? "engine loading models" : "engine disconnected";
+                return joined + " (" + state + "; " + taggingModel + " inactive)";
             }
             return joined + " via " + taggingModel + (tagsProcessed > 0 ? ", " + tagsProcessed + " slices tagged" : "");
         }
@@ -225,6 +230,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
     public record Status(
             boolean engineConnected,
+            boolean engineLoading,
             String engineProfile,
             String engineVersion,
             double engineLatencyMs,
@@ -241,6 +247,26 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
         public Status {
             audioGuard = audioGuard == null ? AudioGuardStatus.NONE : audioGuard;
+        }
+
+        public Status(
+                boolean engineConnected,
+                String engineProfile,
+                String engineVersion,
+                double engineLatencyMs,
+                boolean doubleCheck,
+                int liveBuffers,
+                int cachedUtterances,
+                int pendingVerifications,
+                long transcripts,
+                long flags,
+                long actions,
+                long unconfirmed,
+                int debugTargets,
+                AudioGuardStatus audioGuard) {
+            this(engineConnected, false, engineProfile, engineVersion, engineLatencyMs, doubleCheck,
+                    liveBuffers, cachedUtterances, pendingVerifications, transcripts, flags, actions,
+                    unconfirmed, debugTargets, audioGuard);
         }
     }
 
@@ -353,6 +379,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     private volatile Settings settings;
     private volatile Services services;
     private volatile @Nullable EngineClient client;
+    private volatile @Nullable EngineClient loadingClient;
     private volatile @Nullable ShardedAudioPipeline audio;
     private volatile boolean closed;
 
@@ -426,10 +453,22 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     @Override
+    public void onEngineLoading(EngineClient engineClient, long pid) {
+        if (closed) {
+            return;
+        }
+        this.client = null;
+        this.loadingClient = engineClient;
+        logger.info("Speech engine connected (pid " + pid + ", profile " + engineClient.engineProfile()
+                + ", version " + engineClient.engineVersion() + "); loading speech models.");
+    }
+
+    @Override
     public void onEngineReady(EngineClient engineClient, long pid) {
         if (closed) {
             return;
         }
+        this.loadingClient = null;
         this.client = engineClient;
         logger.info("Speech engine is ready (pid " + pid + ", profile " + engineClient.engineProfile()
                 + ", version " + engineClient.engineVersion() + ").");
@@ -440,6 +479,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (closed) {
             return;
         }
+        this.loadingClient = null;
         this.client = null;
         logger.warning("Speech engine stopped (pid " + pid + "): " + reason + ". Voice is not transcribed until it restarts.");
         flushPending();
@@ -458,6 +498,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (closed) {
             return;
         }
+        this.loadingClient = null;
         this.client = null;
         logger.severe("The speech engine kept failing and will not be restarted: " + reason + ". Run /vw reload after fixing it.");
         flushPending();
@@ -664,6 +705,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     public Status status() {
         EngineClient current = client;
         boolean connected = current != null && current.isConnected();
+        EngineClient loading = loadingClient;
+        boolean engineLoading = !connected && loading != null && loading.isConnected();
+        EngineClient metadata = connected ? current : (engineLoading ? loading : null);
         Settings currentSettings = settings;
         MusicSpamConfig music = currentSettings.musicSpam();
         AudioGuardStatus guard = new AudioGuardStatus(
@@ -676,8 +720,9 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 tagCount.get());
         return new Status(
                 connected,
-                connected ? current.engineProfile() : "",
-                connected ? current.engineVersion() : "",
+                engineLoading,
+                metadata != null ? metadata.engineProfile() : "",
+                metadata != null ? metadata.engineVersion() : "",
                 connected ? current.averageLatencyMs() : -1,
                 currentSettings.doubleCheck(),
                 liveAudio.size(),
@@ -698,6 +743,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             tasks.forEach(TaskHandle::cancel);
             tasks.clear();
         }
+        loadingClient = null;
         client = null;
         liveAudio.drain();
         finalAudio.drain();

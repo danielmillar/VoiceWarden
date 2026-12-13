@@ -23,7 +23,9 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -173,6 +175,103 @@ class EngineProcessSupervisorTest {
     }
 
     @Test
+    void staysInLoadingModelsUntilEngineReportsReady() throws Exception {
+        Path readyMarker = dir.resolve("models.ready");
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral(),
+                List.of(FakeEngineMain.READY_FILE, readyMarker.toString()), Duration.ofMillis(150), 5));
+
+        Long loadingPid = events.loading.poll(20, TimeUnit.SECONDS);
+        assertNotNull(loadingPid, "engine never entered loading state: " + logLines);
+        assertEquals(EngineProcessSupervisor.State.LOADING_MODELS, supervisor.state());
+        assertFalse(supervisor.isReady());
+        assertTrue(supervisor.client().isEmpty(), "client must not be exposed before models finish loading");
+        assertFalse(supervisor.awaitReady(Duration.ofMillis(450)), "awaitReady must wait while engine reports ready=false");
+        assertTrue(events.ready.isEmpty(), "onEngineReady must not fire before engine reports ready=true");
+        assertTrue(events.lost.isEmpty(), "heartbeats must keep loading engine alive");
+
+        Files.writeString(readyMarker, "ready");
+
+        assertTrue(supervisor.awaitReady(Duration.ofSeconds(10)), "engine never promoted to ready: " + logLines);
+        assertEquals(EngineProcessSupervisor.State.RUNNING, supervisor.state());
+        assertTrue(supervisor.isReady());
+        assertEquals(loadingPid, events.ready.poll(5, TimeUnit.SECONDS));
+        assertTranscriptRoundTrip(supervisor.client().orElseThrow());
+    }
+
+    @Test
+    void restartsChildThatCrashesWhileLoadingModelsWithoutAnnouncingReady() throws Exception {
+        Path readyMarker = dir.resolve("models.ready");
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral(),
+                List.of(FakeEngineMain.READY_FILE, readyMarker.toString(), FakeEngineMain.EXIT_AFTER_CONNECT),
+                Duration.ofMillis(200), 5));
+
+        Long firstPid = events.loading.poll(20, TimeUnit.SECONDS);
+        assertNotNull(firstPid, "first attempt never connected: " + logLines);
+        String lost = events.lost.poll(20, TimeUnit.SECONDS);
+        assertNotNull(lost, "crash during model load was never detected");
+        assertTrue(lost.contains("exited with code " + FakeEngineMain.CRASH_EXIT_CODE), lost);
+        assertTrue(events.ready.isEmpty(), "failed loading attempt must never report ready");
+
+        Files.writeString(readyMarker, "ready");
+        assertTrue(supervisor.awaitReady(READY), "restarted engine never became ready: " + logLines);
+        Long secondPid = events.ready.poll(5, TimeUnit.SECONDS);
+        assertNotNull(secondPid);
+        assertNotEquals(firstPid, secondPid);
+        assertTranscriptRoundTrip(supervisor.client().orElseThrow());
+    }
+
+    @Test
+    void doesNotAnnounceReadyWhenChildCrashesAfterReadyStatusBeforePromotion() throws Exception {
+        AtomicBoolean triggered = new AtomicBoolean();
+        AtomicLong crashedPid = new AtomicLong(-1L);
+        events.onLoading = (connected, pid) -> {
+            if (!triggered.compareAndSet(false, true)) {
+                return;
+            }
+            crashedPid.set(pid);
+            try {
+                assertTrue(connected.requestStatus());
+                IpcMessage.EngineStatusResponse status = results.statuses.poll(5, TimeUnit.SECONDS);
+                assertNotNull(status, "expected ready status before simulated crash");
+                assertTrue(status.ready());
+                assertTrue(connected.sendDropUtterance(FakeEngineMain.CRASH, 0L));
+                assertTrue(results.disconnected.await(5, TimeUnit.SECONDS), "expected disconnect before promotion");
+                awaitCondition(() -> ProcessHandle.of(pid).map(p -> !p.isAlive()).orElse(true), "crashed child still alive");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(e);
+            }
+        };
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral()));
+
+        String lost = events.lost.poll(20, TimeUnit.SECONDS);
+        assertNotNull(lost, "crash before promotion was never reported");
+        assertTrue(lost.contains("exited with code " + FakeEngineMain.CRASH_EXIT_CODE), lost);
+
+        Long readyPid = events.ready.poll(30, TimeUnit.SECONDS);
+        assertNotNull(readyPid, "restarted engine never became ready: " + logLines);
+        assertNotEquals(crashedPid.get(), readyPid, "crashed attempt must never announce ready");
+        assertTrue(events.ready.isEmpty(), "only the healthy restarted attempt may announce ready");
+        assertTranscriptRoundTrip(supervisor.client().orElseThrow());
+    }
+
+    @Test
+    void closeDuringLoadingCompletesPromptlyWithoutAnnouncingReady() throws Exception {
+        Path readyMarker = dir.resolve("never.ready");
+        supervisor = start(config(IpcEndpoint.Tcp.ephemeral(),
+                List.of(FakeEngineMain.READY_FILE, readyMarker.toString()), Duration.ofMillis(200), 5));
+
+        Long pid = events.loading.poll(20, TimeUnit.SECONDS);
+        assertNotNull(pid, "engine never entered loading state: " + logLines);
+        assertEquals(EngineProcessSupervisor.State.LOADING_MODELS, supervisor.state());
+
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> supervisor.close());
+        assertEquals(EngineProcessSupervisor.State.CLOSED, supervisor.state());
+        assertTrue(events.ready.isEmpty(), "closed loading engine must not announce ready");
+        awaitCondition(() -> ProcessHandle.of(pid).map(p -> !p.isAlive()).orElse(true), "loading engine still alive after close");
+    }
+
+    @Test
     void runsChildAtLoweredPriorityWhenNiceExists() throws Exception {
         EngineProcessConfig config = config(IpcEndpoint.Tcp.ephemeral());
         assumeFalse(config.resolveNice().isEmpty());
@@ -274,10 +373,21 @@ class EngineProcessSupervisorTest {
     }
 
     private static final class RecordingEvents implements EngineSupervisorListener {
+        final BlockingQueue<Long> loading = new LinkedBlockingQueue<>();
         final BlockingQueue<Long> ready = new LinkedBlockingQueue<>();
         final BlockingQueue<String> lost = new LinkedBlockingQueue<>();
         final BlockingQueue<Duration> delays = new LinkedBlockingQueue<>();
         final CountDownLatch gaveUp = new CountDownLatch(1);
+        volatile BiConsumer<EngineClient, Long> onLoading;
+
+        @Override
+        public void onEngineLoading(EngineClient client, long pid) {
+            loading.add(pid);
+            BiConsumer<EngineClient, Long> hook = onLoading;
+            if (hook != null) {
+                hook.accept(client, pid);
+            }
+        }
 
         @Override
         public void onEngineReady(EngineClient client, long pid) {

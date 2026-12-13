@@ -6,6 +6,9 @@ public interface EngineSupervisorListener {
 
     EngineSupervisorListener NONE = new EngineSupervisorListener() { };
 
+    default void onEngineLoading(EngineClient client, long pid) {
+    }
+
     default void onEngineReady(EngineClient client, long pid) {
     }
 

@@ -6,6 +6,7 @@ import dev.voicewarden.core.config.SileroVadConfig;
 import dev.voicewarden.core.config.VoiceWardenConfig;
 import dev.voicewarden.core.ipc.EngineLaunchTarget;
 import dev.voicewarden.core.ipc.EngineProcessConfig;
+import dev.voicewarden.core.ipc.EngineProcessSupervisor;
 import dev.voicewarden.core.ipc.IpcEndpoint;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
+import org.jetbrains.annotations.Nullable;
 
 public final class ConfigBridges {
 
@@ -34,6 +36,13 @@ public final class ConfigBridges {
     public static final int SOCKET_HASH_CHARS = 12;
 
     private ConfigBridges() {
+    }
+
+    public static boolean engineRestartNeeded(
+            VoiceWardenConfig previous,
+            VoiceWardenConfig next,
+            @Nullable EngineProcessSupervisor.State supervisorState) {
+        return supervisorState == null || supervisorState.isTerminal() || engineRestartNeeded(previous, next);
     }
 
     public static boolean engineRestartNeeded(VoiceWardenConfig previous, VoiceWardenConfig next) {

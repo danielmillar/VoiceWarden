@@ -21,16 +21,32 @@ import org.slf4j.LoggerFactory;
 public final class EngineProcessSupervisor implements AutoCloseable {
 
     public enum State {
-        NEW,
-        STARTING,
-        RUNNING,
-        BACKOFF,
-        FAILED,
-        CLOSED
+        NEW("new"),
+        STARTING("starting"),
+        LOADING_MODELS("loading models"),
+        RUNNING("running"),
+        BACKOFF("backoff"),
+        FAILED("failed"),
+        CLOSED("closed");
+
+        private final String label;
+
+        State(String label) {
+            this.label = label;
+        }
+
+        public String label() {
+            return label;
+        }
+
+        public boolean isTerminal() {
+            return this == FAILED || this == CLOSED;
+        }
     }
 
     private static final Logger LOG = LoggerFactory.getLogger(EngineProcessSupervisor.class);
     private static final long READINESS_POLL_MS = 100;
+    private static final long DISCONNECT_EXIT_GRACE_MS = 200;
     private static final long WINDOWS_PRIORITY_TIMEOUT_MS = 10_000;
 
     private final EngineProcessConfig config;
@@ -48,6 +64,8 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     private Process process;
     private EngineClient client;
     private Thread monitor;
+    private long attemptSequence;
+    private boolean attemptReady;
 
     public EngineProcessSupervisor(
             EngineProcessConfig config,
@@ -89,8 +107,8 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     }
 
     public boolean isReady() {
-        EngineClient current = currentClient();
-        return state() == State.RUNNING && current != null && current.isConnected();
+        EngineClient current = currentReadyClient();
+        return current != null && current.isConnected();
     }
 
     public boolean awaitReady(Duration timeout) throws InterruptedException {
@@ -108,7 +126,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     }
 
     public Optional<EngineClient> client() {
-        return Optional.ofNullable(currentClient());
+        return Optional.ofNullable(currentReadyClient());
     }
 
     public OptionalLong pid() {
@@ -142,6 +160,9 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         }
         if (currentClient != null) {
             currentClient.close();
+        }
+        synchronized (lock) {
+            client = null;
         }
         if (monitorThread != null) {
             monitorThread.interrupt();
@@ -184,29 +205,45 @@ public final class EngineProcessSupervisor implements AutoCloseable {
             return "supervisor closed";
         }
         long pid = child.pid();
+        long attemptId;
+        synchronized (lock) {
+            attemptId = ++attemptSequence;
+            attemptReady = false;
+        }
         String reason;
         try {
-            EngineClient connected = awaitConnection(child);
+            EngineClient connected = awaitConnection(child, attemptId);
+            child.onExit().thenRun(this::wakeMonitor);
+            boolean accepted = false;
             synchronized (lock) {
-                if (closed) {
-                    connected.close();
-                    return "supervisor closed";
+                if (!closed) {
+                    client = connected;
+                    state = State.LOADING_MODELS;
+                    lock.notifyAll();
+                    accepted = true;
                 }
-                client = connected;
-                state = State.RUNNING;
-                lock.notifyAll();
             }
-            LOG.info("VoiceWarden engine {} ready (pid {}, profile {})",
+            if (!accepted) {
+                connected.close();
+                return "supervisor closed";
+            }
+            LOG.info("VoiceWarden engine {} connected (pid {}, profile {}); waiting for speech models to load",
                     connected.engineVersion(), pid, connected.engineProfile());
-            events.onEngineReady(connected, pid);
-            reason = watch(child, connected);
+            events.onEngineLoading(connected, pid);
+            if (!isClosed() && child.isAlive() && connected.isConnected()) {
+                connected.requestStatus();
+            }
+            reason = watch(child, connected, pid, attemptId);
         } catch (EngineFailure failure) {
             reason = failure.getMessage();
         } finally {
-            EngineClient previous;
+            EngineClient previous = null;
             synchronized (lock) {
-                previous = client;
-                client = null;
+                if (!closed) {
+                    previous = client;
+                    client = null;
+                }
+                attemptReady = false;
             }
             if (previous != null) {
                 previous.close();
@@ -225,6 +262,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
     private Process launch() throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command());
         builder.environment().put(IpcAuthToken.ENV_VAR, token.toHex());
+        builder.environment().put(EngineProcessConfig.PARENT_PID_ENV_VAR, Long.toString(ProcessHandle.current().pid()));
         if (config.workingDirectory() != null) {
             builder.directory(config.workingDirectory().toFile());
         }
@@ -245,10 +283,11 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         return child;
     }
 
-    private EngineClient awaitConnection(Process child) throws InterruptedException, EngineFailure {
+    private EngineClient awaitConnection(Process child, long attemptId) throws InterruptedException, EngineFailure {
         EngineProcessConfig.Supervision sup = config.supervision();
         long deadline = System.nanoTime() + sup.startupTimeout().toNanos();
         IOException last = null;
+        EngineResultListener bridge = resultBridge(attemptId);
         while (!isClosed()) {
             if (!child.isAlive()) {
                 throw new EngineFailure("engine exited with code " + child.exitValue() + " during startup");
@@ -259,7 +298,7 @@ public final class EngineProcessSupervisor implements AutoCloseable {
                         + (last == null ? "" : " (last error: " + last.getMessage() + ")"));
             }
             try {
-                return EngineClient.connect(config.endpoint(), token, sup.handshakeTimeout(), results);
+                return EngineClient.connect(config.endpoint(), token, sup.handshakeTimeout(), bridge);
             } catch (IpcAuthException e) {
                 throw new EngineFailure("engine authentication failed: " + e.getMessage());
             } catch (IOException e) {
@@ -270,36 +309,143 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         throw new EngineFailure("supervisor closed");
     }
 
-    private String watch(Process child, EngineClient connected) throws InterruptedException {
-        long intervalNanos = Math.max(1L, config.supervision().heartbeatInterval().toNanos());
-        int maxMissed = config.supervision().maxMissedHeartbeats();
-        long lastSeenPongNanos = connected.lastPongNanos();
-        int missed = 0;
-        while (!isClosed()) {
-            if (!connected.isConnected()) {
-                return "IPC connection to the engine was lost";
+    private EngineResultListener resultBridge(long attemptId) {
+        return new EngineResultListener() {
+            @Override
+            public void onTranscript(IpcMessage.TranscriptResult result) {
+                results.onTranscript(result);
             }
-            if (!connected.ping()) {
-                return "IPC connection to the engine was lost";
+
+            @Override
+            public void onAudioTag(IpcMessage.AudioTagResult result) {
+                results.onAudioTag(result);
             }
-            if (child.waitFor(intervalNanos, TimeUnit.NANOSECONDS)) {
-                return "engine exited with code " + child.exitValue();
+
+            @Override
+            public void onPong(long nonce, double roundTripMs) {
+                results.onPong(nonce, roundTripMs);
             }
-            if (isClosed()) {
-                break;
+
+            @Override
+            public void onStatus(IpcMessage.EngineStatusResponse status) {
+                if (status.ready()) {
+                    markAttemptReady(attemptId);
+                }
+                results.onStatus(status);
             }
-            if (!connected.isConnected()) {
-                return "IPC connection to the engine was lost";
+
+            @Override
+            public void onDisconnected(Throwable cause) {
+                wakeMonitor();
+                results.onDisconnected(cause);
             }
-            long currentPongNanos = connected.lastPongNanos();
-            if (currentPongNanos != lastSeenPongNanos) {
-                lastSeenPongNanos = currentPongNanos;
-                missed = 0;
-            } else if (++missed >= maxMissed) {
-                return "engine stopped responding (" + missed + " missed heartbeats, " + connected.millisSinceLastPong() + " ms)";
+        };
+    }
+
+    private void markAttemptReady(long attemptId) {
+        synchronized (lock) {
+            if (!closed && attemptSequence == attemptId && !attemptReady) {
+                attemptReady = true;
+                lock.notifyAll();
             }
         }
+    }
+
+    private void wakeMonitor() {
+        synchronized (lock) {
+            lock.notifyAll();
+        }
+    }
+
+    private String watch(Process child, EngineClient connected, long pid, long attemptId) throws InterruptedException {
+        long intervalNanos = Math.max(1L, config.supervision().heartbeatInterval().toNanos());
+        long pollNanos = TimeUnit.MILLISECONDS.toNanos(READINESS_POLL_MS);
+        int maxMissed = config.supervision().maxMissedHeartbeats();
+        long lastSeenPongNanos = connected.lastPongNanos();
+        long nextHeartbeatNanos = System.nanoTime();
+        long nextStatusPollNanos = System.nanoTime() + pollNanos;
+        boolean pingPending = false;
+        boolean readyReported = false;
+        int missed = 0;
+        while (!isClosed()) {
+            if (!child.isAlive()) {
+                return "engine exited with code " + child.exitValue();
+            }
+            if (!connected.isConnected()) {
+                return disconnectedReason(child);
+            }
+            if (!readyReported && promoteToReadyIfAvailable(attemptId, child, connected)) {
+                readyReported = true;
+                LOG.info("VoiceWarden engine {} ready (pid {}, profile {})",
+                        connected.engineVersion(), pid, connected.engineProfile());
+                events.onEngineReady(connected, pid);
+            }
+            long now = System.nanoTime();
+            if (now >= nextHeartbeatNanos) {
+                if (pingPending) {
+                    long currentPongNanos = connected.lastPongNanos();
+                    if (currentPongNanos != lastSeenPongNanos) {
+                        lastSeenPongNanos = currentPongNanos;
+                        missed = 0;
+                    } else if (++missed >= maxMissed) {
+                        return "engine stopped responding (" + missed + " missed heartbeats, " + connected.millisSinceLastPong() + " ms)";
+                    }
+                }
+                if (!connected.ping()) {
+                    return disconnectedReason(child);
+                }
+                pingPending = true;
+                nextHeartbeatNanos = now + intervalNanos;
+            }
+            if (!readyReported && now >= nextStatusPollNanos) {
+                if (!connected.requestStatus()) {
+                    return disconnectedReason(child);
+                }
+                nextStatusPollNanos = now + pollNanos;
+            }
+            long waitUntil = readyReported ? nextHeartbeatNanos : Math.min(nextHeartbeatNanos, nextStatusPollNanos);
+            waitUntilReadyOrExit(child, connected, attemptId, readyReported, waitUntil);
+        }
         return "supervisor closed";
+    }
+
+    private String disconnectedReason(Process child) throws InterruptedException {
+        if (!child.isAlive() || child.waitFor(DISCONNECT_EXIT_GRACE_MS, TimeUnit.MILLISECONDS)) {
+            return "engine exited with code " + child.exitValue();
+        }
+        return "IPC connection to the engine was lost";
+    }
+
+    private boolean promoteToReadyIfAvailable(long attemptId, Process child, EngineClient connected) {
+        synchronized (lock) {
+            if (closed || attemptSequence != attemptId || !attemptReady || state != State.LOADING_MODELS
+                    || client != connected || !child.isAlive() || !connected.isConnected()) {
+                return false;
+            }
+            state = State.RUNNING;
+            lock.notifyAll();
+            return true;
+        }
+    }
+
+    private boolean waitUntilReadyOrExit(
+            Process child, EngineClient connected, long attemptId, boolean readyReported, long deadlineNanos)
+            throws InterruptedException {
+        synchronized (lock) {
+            while (!closed && child.isAlive() && connected.isConnected()) {
+                if (!readyReported && attemptSequence == attemptId && attemptReady) {
+                    return true;
+                }
+                long remainingNanos = deadlineNanos - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    return false;
+                }
+                long millis = remainingNanos / 1_000_000L;
+                int nanos = (int) (remainingNanos % 1_000_000L);
+                lock.wait(millis, nanos);
+            }
+        }
+        return false;
     }
 
     private boolean scheduleRestart(String reason) throws InterruptedException {
@@ -419,9 +565,9 @@ public final class EngineProcessSupervisor implements AutoCloseable {
         }
     }
 
-    private EngineClient currentClient() {
+    private EngineClient currentReadyClient() {
         synchronized (lock) {
-            return client;
+            return state == State.RUNNING ? client : null;
         }
     }
 

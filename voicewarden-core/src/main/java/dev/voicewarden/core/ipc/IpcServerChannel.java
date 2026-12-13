@@ -7,6 +7,7 @@ import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -21,7 +22,7 @@ public final class IpcServerChannel implements AutoCloseable {
     private final String engineVersion;
     private final String profile;
     private final AtomicReference<IpcConnection> authenticating = new AtomicReference<>();
-    private volatile boolean closed;
+    private final AtomicBoolean closed = new AtomicBoolean();
     private volatile Consumer<String> rejectionSink = reason -> { };
 
     private IpcServerChannel(
@@ -77,7 +78,7 @@ public final class IpcServerChannel implements AutoCloseable {
             IpcTransport.configureAccepted(channel, endpoint);
             IpcConnection connection = new IpcConnection(channel, endpoint);
             authenticating.set(connection);
-            if (closed) {
+            if (closed.get()) {
                 authenticating.compareAndSet(connection, null);
                 connection.close();
                 throw new ClosedChannelException();
@@ -89,14 +90,14 @@ public final class IpcServerChannel implements AutoCloseable {
                 authenticating.compareAndSet(connection, null);
             }
             if (rejection == null) {
-                if (closed) {
+                if (closed.get()) {
                     connection.close();
                     throw new ClosedChannelException();
                 }
                 return connection;
             }
             connection.close();
-            if (closed) {
+            if (closed.get()) {
                 throw new ClosedChannelException();
             }
             rejectionSink.accept(rejection);
@@ -104,12 +105,14 @@ public final class IpcServerChannel implements AutoCloseable {
     }
 
     public boolean isOpen() {
-        return !closed && server.isOpen();
+        return !closed.get() && server.isOpen();
     }
 
     @Override
     public void close() {
-        closed = true;
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         IpcConnection active = authenticating.getAndSet(null);
         if (active != null) {
             active.close();

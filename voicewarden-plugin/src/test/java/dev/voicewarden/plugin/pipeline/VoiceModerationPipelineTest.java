@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -20,6 +22,7 @@ import dev.voicewarden.api.event.VoiceFlagEvent;
 import dev.voicewarden.api.event.VoiceStrikeEvent;
 import dev.voicewarden.api.VoiceAction;
 import dev.voicewarden.core.audio.AcousticAbuseEvent;
+import dev.voicewarden.core.audio.AudioTagSlice;
 import dev.voicewarden.core.audio.FinalUtterance;
 import dev.voicewarden.core.audio.LiveAudioChunk;
 import dev.voicewarden.core.audio.MicSpamConfig;
@@ -398,6 +401,40 @@ class VoiceModerationPipelineTest {
         assertEquals(0, pipeline.status().pendingVerifications());
         assertFalse(mutes.isMuted(speakerId));
         assertEquals(1, pipeline.status().unconfirmed());
+    }
+
+    @Test
+    void loadingEngineIsNotReportedConnectedAndDoesNotReceiveAudioUntilReady() {
+        pipeline.onEngineLoading(engine, 42L);
+
+        VoiceModerationPipeline.Status loading = pipeline.status();
+        assertFalse(loading.engineConnected());
+        assertTrue(loading.engineLoading());
+        assertEquals("ENGLISH", loading.engineProfile());
+        assertTrue(pipeline.client().isEmpty());
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 11L, 0, new short[160], false));
+        pipeline.onFinalUtterance(new FinalUtterance(speakerId, 11L, new short[160], 10));
+        pipeline.onAudioTagSlice(new AudioTagSlice(speakerId, 11L, 500, new short[8_000]));
+
+        verify(engine, never()).sendLiveChunk(any());
+        verify(engine, never()).sendFinalUtterance(any(), anyBoolean());
+        verify(engine, never()).sendAudioTagRequest(any(), anyLong(), anyInt(), any());
+
+        pipeline.onEngineReady(engine, 42L);
+        VoiceModerationPipeline.Status ready = pipeline.status();
+        assertTrue(ready.engineConnected());
+        assertFalse(ready.engineLoading());
+        assertTrue(pipeline.client().isPresent());
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 12L, 0, new short[160], false));
+        verify(engine).sendLiveChunk(any());
+
+        pipeline.onEngineLoading(engine, 43L);
+        assertTrue(pipeline.status().engineLoading());
+        pipeline.onEngineLost(43L, "model download failed");
+        assertFalse(pipeline.status().engineLoading());
+        assertFalse(pipeline.status().engineConnected());
     }
 
     @Test

@@ -9,6 +9,7 @@ import dev.voicewarden.core.config.ConfigFiles;
 import dev.voicewarden.core.config.ConfigLoader;
 import dev.voicewarden.core.config.EngineConfig;
 import dev.voicewarden.core.config.VoiceWardenConfig;
+import dev.voicewarden.core.ipc.EngineProcessSupervisor;
 import dev.voicewarden.core.ipc.IpcEndpoint;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -52,6 +53,22 @@ class ConfigBridgesTest {
         assertEquals(EngineConfig.Profile.ENGLISH_ACCURATE, accurate.engine().profile());
         assertFalse(accurate.engine().doubleCheckActive());
         assertFalse(ConfigBridges.engineRestartNeeded(accurate, accurateOff));
+    }
+
+    @Test
+    void engineRestartNeededTriggersForMissingOrTerminalSupervisorStates() {
+        VoiceWardenConfig defaults = config();
+        assertTrue(ConfigBridges.engineRestartNeeded(defaults, defaults, null));
+        assertTrue(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.FAILED));
+        assertTrue(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.CLOSED));
+        assertFalse(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.NEW));
+        assertFalse(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.STARTING));
+        assertFalse(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.LOADING_MODELS));
+        assertFalse(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.RUNNING));
+        assertFalse(ConfigBridges.engineRestartNeeded(defaults, defaults, EngineProcessSupervisor.State.BACKOFF));
+
+        VoiceWardenConfig changed = config("threads: 2", "threads: 3");
+        assertTrue(ConfigBridges.engineRestartNeeded(defaults, changed, EngineProcessSupervisor.State.RUNNING));
     }
 
     @Test
