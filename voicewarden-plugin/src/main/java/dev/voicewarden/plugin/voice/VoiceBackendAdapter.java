@@ -23,6 +23,12 @@ public interface VoiceBackendAdapter {
     default void onServerLoad() {
     }
 
+    default void verifyStartupHook() {
+    }
+
+    default void onHookReady(Runnable callback) {
+    }
+
     default void close() {
         unregister();
     }

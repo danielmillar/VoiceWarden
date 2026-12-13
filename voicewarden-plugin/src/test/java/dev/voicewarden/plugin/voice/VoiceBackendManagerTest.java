@@ -143,17 +143,41 @@ class VoiceBackendManagerTest {
     }
 
     @Test
-    void unhookedStartupAdapterIsDemotedOnServerLoad() {
+    void unhookedStartupAdapterIsDemotedOnVerifyAndRecoversWhenHookCompletesLate() {
         VoiceBackendManager manager = manager(Set.of("voicechat"), List.of());
         StartupOnlySvcAdapter svc = new StartupOnlySvcAdapter();
         made.put(VoiceBackendManager.Backend.SVC, svc);
 
         assertEquals(List.of("SVC"), manager.start(VoiceBackend.SVC));
         manager.onServerLoad();
+        assertEquals(List.of("SVC"), manager.activeBackends());
+        assertEquals(List.of(), manager.pendingRestartBackends());
 
+        manager.verifyStartupHooks();
         assertEquals(List.of(), manager.activeBackends());
         assertEquals(List.of("SVC"), manager.pendingRestartBackends());
         assertTrue(manager.requiresRestartFor(VoiceBackend.SVC));
+
+        svc.completeHook();
+        assertEquals(List.of("SVC"), manager.activeBackends());
+        assertEquals(List.of(), manager.pendingRestartBackends());
+        assertFalse(manager.requiresRestartFor(VoiceBackend.SVC));
+    }
+
+    @Test
+    void startupAdapterHookingAfterServerLoadBeforeVerifyNeverDemotes() {
+        VoiceBackendManager manager = manager(Set.of("voicechat"), List.of());
+        StartupOnlySvcAdapter svc = new StartupOnlySvcAdapter();
+        made.put(VoiceBackendManager.Backend.SVC, svc);
+
+        assertEquals(List.of("SVC"), manager.start(VoiceBackend.SVC));
+        manager.onServerLoad();
+        svc.completeHook();
+        manager.verifyStartupHooks();
+
+        assertEquals(List.of("SVC"), manager.activeBackends());
+        assertEquals(List.of(), manager.pendingRestartBackends());
+        assertFalse(manager.requiresRestartFor(VoiceBackend.SVC));
     }
 
     @Test
@@ -245,8 +269,11 @@ class VoiceBackendManagerTest {
 
     static final class StartupOnlySvcAdapter extends FakeAdapter {
         boolean serverLoaded;
+        boolean startupCheckCompleted;
         boolean eventsRegistered;
         boolean restartRequired;
+        boolean desiredActive;
+        Runnable onHookReady;
 
         StartupOnlySvcAdapter() {
             super(VoiceBackendManager.Backend.SVC);
@@ -254,24 +281,39 @@ class VoiceBackendManagerTest {
 
         @Override
         public void register() {
-            if (serverLoaded && !eventsRegistered) {
+            if (registrations > 0) {
+                if (startupCheckCompleted && !eventsRegistered) {
+                    desiredActive = true;
+                    active = false;
+                    restartRequired = true;
+                    return;
+                }
+                desiredActive = true;
+                restartRequired = false;
+                super.register();
+                return;
+            }
+            if (serverLoaded) {
+                desiredActive = false;
                 active = false;
                 restartRequired = true;
                 return;
             }
+            desiredActive = true;
             restartRequired = false;
             super.register();
         }
 
         @Override
         public void unregister() {
+            desiredActive = false;
             super.unregister();
             restartRequired = false;
         }
 
         @Override
         public boolean isHooked() {
-            return active && (!serverLoaded || eventsRegistered);
+            return active && (!startupCheckCompleted || eventsRegistered);
         }
 
         @Override
@@ -281,15 +323,42 @@ class VoiceBackendManagerTest {
 
         @Override
         public boolean canActivateWithoutRestart() {
-            return !serverLoaded || eventsRegistered;
+            if (eventsRegistered) {
+                return true;
+            }
+            if (registrations == 0) {
+                return !serverLoaded;
+            }
+            return !startupCheckCompleted;
         }
 
         @Override
         public void onServerLoad() {
             serverLoaded = true;
+        }
+
+        @Override
+        public void verifyStartupHook() {
+            startupCheckCompleted = true;
             if (registrations > 0 && !eventsRegistered) {
                 active = false;
                 restartRequired = true;
+            }
+        }
+
+        @Override
+        public void onHookReady(Runnable callback) {
+            this.onHookReady = callback;
+        }
+
+        void completeHook() {
+            eventsRegistered = true;
+            restartRequired = false;
+            if (desiredActive) {
+                active = true;
+            }
+            if (onHookReady != null) {
+                onHookReady.run();
             }
         }
     }
