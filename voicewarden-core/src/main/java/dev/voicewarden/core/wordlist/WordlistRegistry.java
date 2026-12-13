@@ -23,6 +23,10 @@ public final class WordlistRegistry {
         return current.get().match(text);
     }
 
+    public boolean isSuppressed(String text, String source, int start, int end) {
+        return current.get().isSuppressed(text, source, start, end);
+    }
+
     public AhoCorasickMatcher current() {
         return current.get().wordlistMatcher();
     }

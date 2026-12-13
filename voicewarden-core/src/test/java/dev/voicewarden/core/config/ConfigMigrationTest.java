@@ -104,6 +104,88 @@ class ConfigMigrationTest {
     }
 
     @Test
+    void v3ToV4PreservesCustomAudioMuteDurationWhenGlobalLadderIsDisabledOrCapped() {
+        String v3 = """
+                config-version: 3
+                audio:
+                  mic_spam:
+                    enabled: true
+                    escalation: [warn, mute]
+                    mute_duration: "48h"
+                  soundboard_spam:
+                    enabled: true
+                    escalation: [warn, mute]
+                    mute_duration: "12m"
+                  music_spam:
+                    enabled: true
+                    escalation: [warn, mute]
+                    mute_duration: "permanent"
+                    sound_effects:
+                      enabled: true
+                      escalation: [warn, mute]
+                      mute_duration: "5m"
+                mute_ladder:
+                  enabled: false
+                  max_tier_duration: "5m"
+                  mute-duration-minutes: 60
+                  tiers:
+                    1: "5m"
+                    2: "15m"
+                """;
+
+        YamlUpdateResult result = CommentPreservingYamlUpdater.forConfig()
+                .merge(ConfigFiles.defaultConfigTemplate(), v3);
+
+        assertTrue(result.changed());
+        assertTrue(result.migrated());
+        assertTrue(result.skippedReason().isEmpty());
+        assertFalse(result.content().contains("mute_duration:"));
+
+        ConfigLoadResult<VoiceWardenConfig> loaded = ConfigLoader.loadConfig(result.content());
+        assertEquals(List.of(), loaded.warnings());
+        var ladder = loaded.value().muteLadder();
+        assertFalse(ladder.enabled());
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(12)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM, 0));
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(12)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUNDBOARD_SPAM, 4));
+        assertEquals(java.util.Optional.of(java.time.Duration.ofHours(48)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.MIC_SPAM, 0));
+        assertEquals(java.util.Optional.empty(),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.MUSIC_SPAM, 0));
+        assertEquals(java.util.Optional.of(java.time.Duration.ofMinutes(60)),
+                ladder.resolveDuration(dev.voicewarden.core.moderation.ViolationCategory.SOUND_EFFECTS, 0));
+
+        YamlUpdateResult secondPass = CommentPreservingYamlUpdater.forConfig()
+                .merge(ConfigFiles.defaultConfigTemplate(), result.content());
+        assertFalse(secondPass.changed());
+        assertFalse(secondPass.migrated());
+    }
+
+    @Test
+    void v3ToV4SkipsWithoutDeletingCustomDurationWhenOverridesUsesFlowMapping() {
+        String v3 = """
+                config-version: 3
+                audio:
+                  soundboard_spam:
+                    enabled: true
+                    escalation: [warn, mute]
+                    mute_duration: "12m"
+                mute_ladder:
+                  enabled: false
+                  overrides: {severe: {enabled: true}}
+                """;
+
+        YamlUpdateResult result = CommentPreservingYamlUpdater.forConfig()
+                .merge(ConfigFiles.defaultConfigTemplate(), v3);
+
+        assertFalse(result.changed());
+        assertTrue(result.skippedReason().isPresent());
+        assertTrue(result.content().contains("mute_duration: \"12m\""));
+        assertTrue(result.content().contains("config-version: 3"));
+    }
+
+    @Test
     void migrationCreatesOneTimeBackupOnDiskAndSkipsBackupOnSecondRun() throws Exception {
         Path configFile = ConfigFiles.configPath(tempDir);
         String legacy = """

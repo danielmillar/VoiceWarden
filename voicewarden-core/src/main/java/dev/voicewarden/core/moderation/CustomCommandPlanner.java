@@ -49,12 +49,23 @@ public final class CustomCommandPlanner {
             String transcript,
             Optional<VoiceAction> action,
             boolean allowProfanityCommands) {
+        return plan(playerId, playerName, matchedWords, transcript, transcript, action, allowProfanityCommands);
+    }
+
+    public CustomCommandPlan plan(
+            UUID playerId,
+            String playerName,
+            List<String> matchedWords,
+            String keywordTranscript,
+            String transcript,
+            Optional<VoiceAction> action,
+            boolean allowProfanityCommands) {
         String words = String.join(", ", matchedWords);
         Set<String> lowerWords = matchedWords.stream().map(word -> word.toLowerCase(Locale.ROOT)).collect(Collectors.toSet());
         List<String> fired = new ArrayList<>();
         List<String> commands = new ArrayList<>();
         for (Map.Entry<String, Pattern> keyword : keywordPatterns.entrySet()) {
-            boolean matched = lowerWords.contains(keyword.getKey()) || keyword.getValue().matcher(transcript).find();
+            boolean matched = lowerWords.contains(keyword.getKey()) || keyword.getValue().matcher(keywordTranscript).find();
             if (matched && firedThisSession.computeIfAbsent(playerId, id -> ConcurrentHashMap.newKeySet()).add(keyword.getKey())) {
                 fired.add(keyword.getKey());
                 for (String command : settings.keywordCommands().get(keyword.getKey())) {
@@ -70,6 +81,9 @@ public final class CustomCommandPlanner {
         }
         if (action.get() == VoiceAction.MUTE) {
             return fromList(settings.muteCommands(), playerName, words, transcript, true, false);
+        }
+        if (action.get() == VoiceAction.COMMAND) {
+            return CustomCommandPlan.empty();
         }
         if (allowProfanityCommands) {
             return fromList(settings.profanityCommands(), playerName, words, transcript, false, true);

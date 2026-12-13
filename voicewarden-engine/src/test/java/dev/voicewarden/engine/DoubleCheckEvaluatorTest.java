@@ -115,4 +115,12 @@ class DoubleCheckEvaluatorTest {
         assertThrows(IllegalArgumentException.class, () -> new DoubleCheckEvaluator(0));
         assertThrows(IllegalArgumentException.class, () -> new DoubleCheckEvaluator(1.5));
     }
+
+    @Test
+    void evaluatePhraseRejectsDecisiveWordMismatchesInLongSeverePhrases() {
+        assertEquals(UNCONFIRMED, evaluator.evaluatePhrase("i know where you live", "i know where you are"));
+        assertEquals(UNCONFIRMED, evaluator.evaluatePhrase("i will kill you in real life", "i will see you in real life"));
+        assertEquals(CONFIRMED, evaluator.evaluatePhrase("i will kill you in real life", "i'll kill you in real life"));
+        assertEquals(CONFIRMED, evaluator.evaluatePhrase("dumbass", "dumb ass"));
+    }
 }

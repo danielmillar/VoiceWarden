@@ -24,22 +24,28 @@ public final class RuleMatcher {
             .thenComparing(WordMatch::word);
 
     private final AhoCorasickMatcher wordlistMatcher;
+    private final List<ScopedWordRule> scopedWordRules;
     private final List<CompiledRegexRule> regexRules;
     private final Map<String, List<String>> ruleAllows;
+    private final Map<String, List<Pattern>> ruleExcludes;
     private final long regexBudgetNanos;
     private final int activeRuleCount;
     private final int regexPatternCount;
 
     private RuleMatcher(
             AhoCorasickMatcher wordlistMatcher,
+            List<ScopedWordRule> scopedWordRules,
             List<CompiledRegexRule> regexRules,
             Map<String, List<String>> ruleAllows,
+            Map<String, List<Pattern>> ruleExcludes,
             long regexBudgetNanos,
             int activeRuleCount,
             int regexPatternCount) {
         this.wordlistMatcher = wordlistMatcher;
+        this.scopedWordRules = scopedWordRules;
         this.regexRules = regexRules;
         this.ruleAllows = ruleAllows;
+        this.ruleExcludes = ruleExcludes;
         this.regexBudgetNanos = regexBudgetNanos;
         this.activeRuleCount = activeRuleCount;
         this.regexPatternCount = regexPatternCount;
@@ -50,7 +56,7 @@ public final class RuleMatcher {
     }
 
     public static RuleMatcher fromWordlist(AhoCorasickMatcher matcher) {
-        return new RuleMatcher(Objects.requireNonNull(matcher, "matcher"), List.of(), Map.of(),
+        return new RuleMatcher(Objects.requireNonNull(matcher, "matcher"), List.of(), List.of(), Map.of(), Map.of(),
                 DEFAULT_REGEX_BUDGET.toNanos(), 0, 0);
     }
 
@@ -64,33 +70,74 @@ public final class RuleMatcher {
         Objects.requireNonNull(rules, "rules");
         Objects.requireNonNull(regexBudget, "regexBudget");
         List<WordlistEntry> merged = new ArrayList<>(wordlist.entries());
+        List<WordlistEntry> globalAllows = new ArrayList<>();
+        for (WordlistEntry entry : wordlist.entries()) {
+            if (entry.tier().isAllow()) {
+                globalAllows.add(entry);
+                String folded = foldApostrophes(entry.term());
+                if (!folded.equals(entry.term())) {
+                    WordlistEntry foldedEntry = new WordlistEntry(folded, WordlistTier.ALLOW, entry.language());
+                    merged.add(foldedEntry);
+                    globalAllows.add(foldedEntry);
+                }
+            }
+        }
         Set<String> languages = new TreeSet<>(wordlist.languages());
         for (String allow : rules.allowlist()) {
-            merged.add(new WordlistEntry(allow, WordlistTier.ALLOW, "rules"));
+            WordlistEntry entry = new WordlistEntry(allow, WordlistTier.ALLOW, "rules");
+            merged.add(entry);
+            globalAllows.add(entry);
+            String folded = foldApostrophes(allow);
+            if (!folded.equals(allow)) {
+                WordlistEntry foldedEntry = new WordlistEntry(folded, WordlistTier.ALLOW, "rules");
+                merged.add(foldedEntry);
+                globalAllows.add(foldedEntry);
+            }
         }
+        List<ScopedWordRule> compiledScopedWords = new ArrayList<>();
         List<CompiledRegexRule> compiledRegex = new ArrayList<>();
         Map<String, List<String>> scopedAllows = new HashMap<>();
+        Map<String, List<Pattern>> scopedExcludes = new HashMap<>();
         int enabledCount = 0;
         int totalRegex = 0;
         for (RuleDefinition rule : rules.enabledRules()) {
             enabledCount++;
             WordlistTier tier = tierFor(rule.severity());
             String source = RULE_LANGUAGE_PREFIX + rule.id();
-            for (String word : rule.words()) {
-                merged.add(new WordlistEntry(word, tier, source));
-            }
-            for (String phrase : rule.phrases()) {
-                merged.add(new WordlistEntry(phrase, tier, source));
-                String folded = foldApostrophes(phrase);
-                if (!folded.equals(phrase)) {
-                    merged.add(new WordlistEntry(folded, tier, source));
-                }
-            }
             List<String> lowerAllows = rule.allow().stream()
                     .map(value -> value.toLowerCase(Locale.ROOT))
                     .toList();
             if (!lowerAllows.isEmpty()) {
                 scopedAllows.put(source, lowerAllows);
+            }
+            List<Pattern> excludes = rule.excludeRegex().stream()
+                    .map(raw -> Pattern.compile(raw, RulesParser.REGEX_FLAGS))
+                    .toList();
+            if (!excludes.isEmpty()) {
+                scopedExcludes.put(source, excludes);
+            }
+            List<WordlistEntry> ruleEntries = new ArrayList<>(rule.words().size() + rule.phrases().size());
+            for (String word : rule.words()) {
+                ruleEntries.add(new WordlistEntry(word, tier, source));
+            }
+            for (String phrase : rule.phrases()) {
+                ruleEntries.add(new WordlistEntry(phrase, tier, source));
+                String folded = foldApostrophes(phrase);
+                if (!folded.equals(phrase)) {
+                    ruleEntries.add(new WordlistEntry(folded, tier, source));
+                }
+            }
+            if (!ruleEntries.isEmpty()) {
+                if (excludes.isEmpty()) {
+                    merged.addAll(ruleEntries);
+                } else {
+                    List<WordlistEntry> scopedEntries = new ArrayList<>(globalAllows.size() + ruleEntries.size());
+                    scopedEntries.addAll(globalAllows);
+                    scopedEntries.addAll(ruleEntries);
+                    AhoCorasickMatcher scopedMatcher = AhoCorasickMatcher.compile(
+                            new ParsedWordlist(scopedEntries, languages, List.of()), config);
+                    compiledScopedWords.add(new ScopedWordRule(source, scopedMatcher, excludes, lowerAllows));
+                }
             }
             if (!rule.regex().isEmpty()) {
                 List<CompiledPattern> patterns = new ArrayList<>(rule.regex().size());
@@ -98,14 +145,12 @@ public final class RuleMatcher {
                     patterns.add(new CompiledPattern(Pattern.compile(raw, RulesParser.REGEX_FLAGS), RegexPrefilter.analyze(raw)));
                     totalRegex++;
                 }
-                List<Pattern> excludes = rule.excludeRegex().stream()
-                        .map(raw -> Pattern.compile(raw, RulesParser.REGEX_FLAGS))
-                        .toList();
                 compiledRegex.add(new CompiledRegexRule(rule.id(), rule.severity(), patterns, excludes, lowerAllows));
             }
         }
         AhoCorasickMatcher unified = AhoCorasickMatcher.compile(new ParsedWordlist(merged, languages, wordlist.warnings()), config);
-        return new RuleMatcher(unified, List.copyOf(compiledRegex), Map.copyOf(scopedAllows),
+        return new RuleMatcher(unified, List.copyOf(compiledScopedWords), List.copyOf(compiledRegex),
+                Map.copyOf(scopedAllows), Map.copyOf(scopedExcludes),
                 Math.max(1_000_000L, regexBudget.toNanos()), enabledCount, totalRegex);
     }
 
@@ -114,7 +159,11 @@ public final class RuleMatcher {
     }
 
     public int flaggedPatternCount() {
-        return wordlistMatcher.flaggedPatternCount();
+        int scoped = 0;
+        for (ScopedWordRule rule : scopedWordRules) {
+            scoped += rule.matcher.flaggedPatternCount();
+        }
+        return wordlistMatcher.flaggedPatternCount() + scoped;
     }
 
     public int allowPatternCount() {
@@ -147,8 +196,8 @@ public final class RuleMatcher {
                 }
             }
         }
-        if (hasInternalApostrophe(text)) {
-            ApostropheFolded folded = foldInternalApostrophes(text);
+        ApostropheFolded folded = hasInternalApostrophe(text) ? foldInternalApostrophes(text) : null;
+        if (folded != null) {
             WordlistMatchResult foldedResult = wordlistMatcher.match(folded.text);
             if (foldedResult.hasMatches()) {
                 if (combined == null) {
@@ -164,8 +213,23 @@ public final class RuleMatcher {
                 }
             }
         }
+        Map<String, Boolean> excludedCache = scopedWordRules.isEmpty() || regexRules.isEmpty() ? null : new HashMap<>();
+        if (!scopedWordRules.isEmpty()) {
+            List<WordMatch> scopedMatches = matchScopedWordRules(text, folded, excludedCache);
+            if (!scopedMatches.isEmpty()) {
+                if (combined == null) {
+                    combined = new ArrayList<>(scopedMatches);
+                } else {
+                    for (WordMatch match : scopedMatches) {
+                        if (!containsSameMatch(combined, match)) {
+                            combined.add(match);
+                        }
+                    }
+                }
+            }
+        }
         if (!regexRules.isEmpty()) {
-            List<WordMatch> regexMatches = matchRegexRules(text);
+            List<WordMatch> regexMatches = matchRegexRules(text, excludedCache);
             if (!regexMatches.isEmpty()) {
                 if (combined == null) {
                     combined = new ArrayList<>(regexMatches);
@@ -185,7 +249,81 @@ public final class RuleMatcher {
         return WordlistMatchResult.of(combined);
     }
 
-    private List<WordMatch> matchRegexRules(String text) {
+    public boolean isSuppressed(String text, String source, int start, int end) {
+        if (text == null || text.isEmpty() || start < 0 || end <= start || end > text.length()) {
+            return false;
+        }
+        List<Pattern> excludes = source == null ? null : ruleExcludes.get(source);
+        if (excludes != null && !excludes.isEmpty()
+                && isExcludedByRule(text, excludes, System.nanoTime() + regexBudgetNanos)) {
+            return true;
+        }
+        List<String> allows = source == null ? null : ruleAllows.get(source);
+        if (allows != null && isAllowedByRule(text, start, end, allows)) {
+            return true;
+        }
+        if (wordlistMatcher.isSpanAllowed(text, start, end)) {
+            return true;
+        }
+        if (hasInternalApostrophe(text)) {
+            ApostropheFolded folded = foldInternalApostrophes(text);
+            int foldedStart = -1;
+            int foldedEnd = -1;
+            for (int i = 0; i < folded.text.length(); i++) {
+                if (foldedStart < 0 && folded.ends[i] > start) {
+                    foldedStart = i;
+                }
+                if (folded.starts[i] < end) {
+                    foldedEnd = i + 1;
+                }
+            }
+            if (foldedStart >= 0 && foldedEnd > foldedStart
+                    && wordlistMatcher.isSpanAllowed(folded.text, foldedStart, foldedEnd)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<WordMatch> matchScopedWordRules(
+            String text, ApostropheFolded folded, Map<String, Boolean> excludedCache) {
+        List<WordMatch> hits = new ArrayList<>();
+        for (ScopedWordRule rule : scopedWordRules) {
+            List<WordMatch> ruleHits = null;
+            WordlistMatchResult direct = rule.matcher.match(text);
+            if (direct.hasMatches()) {
+                ruleHits = new ArrayList<>(direct.matches().size());
+                for (WordMatch match : direct.matches()) {
+                    if (!isAllowedByRule(text, match.startIndex(), match.endIndex(), rule.allows)) {
+                        ruleHits.add(match);
+                    }
+                }
+            }
+            if (folded != null) {
+                WordlistMatchResult foldedResult = rule.matcher.match(folded.text);
+                if (foldedResult.hasMatches()) {
+                    if (ruleHits == null) {
+                        ruleHits = new ArrayList<>(foldedResult.matches().size());
+                    }
+                    for (WordMatch match : foldedResult.matches()) {
+                        int origStart = folded.starts[match.startIndex()];
+                        int origEnd = folded.ends[match.endIndex() - 1];
+                        WordMatch mapped = new WordMatch(match.word(), match.severity(), match.language(), origStart, origEnd);
+                        if (!isAllowedByRule(text, origStart, origEnd, rule.allows) && !containsSameMatch(ruleHits, mapped)) {
+                            ruleHits.add(mapped);
+                        }
+                    }
+                }
+            }
+            if (ruleHits != null && !ruleHits.isEmpty()
+                    && !isExcludedCached(rule.source, text, rule.excludes, System.nanoTime() + regexBudgetNanos, excludedCache)) {
+                hits.addAll(ruleHits);
+            }
+        }
+        return hits;
+    }
+
+    private List<WordMatch> matchRegexRules(String text, Map<String, Boolean> excludedCache) {
         String lower = text.toLowerCase(Locale.ROOT);
         boolean hasDigit = false;
         boolean hasDot = false;
@@ -234,11 +372,29 @@ public final class RuleMatcher {
                     break;
                 }
             }
-            if (ruleHits != null && !isExcludedByRule(text, rule.excludes, deadline)) {
+            if (ruleHits != null
+                    && !isExcludedCached(RULE_LANGUAGE_PREFIX + rule.id, text, rule.excludes, deadline, excludedCache)) {
                 hits.addAll(ruleHits);
             }
         }
         return hits;
+    }
+
+    private boolean isExcludedCached(
+            String source, String text, List<Pattern> excludes, long deadline, Map<String, Boolean> cache) {
+        if (excludes.isEmpty()) {
+            return false;
+        }
+        if (cache == null) {
+            return isExcludedByRule(text, excludes, deadline);
+        }
+        Boolean cached = cache.get(source);
+        if (cached != null) {
+            return cached;
+        }
+        boolean excluded = isExcludedByRule(text, excludes, deadline);
+        cache.put(source, excluded);
+        return excluded;
     }
 
     private boolean isExcludedByRule(String text, List<Pattern> excludes, long deadline) {
@@ -349,6 +505,13 @@ public final class RuleMatcher {
     }
 
     private record CompiledPattern(Pattern pattern, RegexPrefilter prefilter) {
+    }
+
+    private record ScopedWordRule(
+            String source,
+            AhoCorasickMatcher matcher,
+            List<Pattern> excludes,
+            List<String> allows) {
     }
 
     private record CompiledRegexRule(

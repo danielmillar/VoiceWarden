@@ -166,4 +166,88 @@ class RuleMatcherTest {
         assertFalse(matcher.match("\u0130\u0130 visit safe.example.com today").hasMatches());
         assertTrue(matcher.match("\u0130\u0130 visit bad.example.com today").hasMatches());
     }
+
+    @Test
+    void excludeRegexSuppressesWordAndPhraseRulesWithoutHidingOtherRules() {
+        ParsedWordlist wordlist = WordlistParser.parse("[EN-PROFANITY]\nzorp\n", WordlistConfig.defaults());
+        ParsedRules rules = RulesParser.parse("""
+                rules:
+                  threats:
+                    enabled: true
+                    severity: SEVERE
+                    words:
+                      - zorp
+                    phrases:
+                      - steal your base
+                      - i'll grief you
+                    exclude_regex:
+                      - '\\b(?:never|report)\\b'
+                """);
+        RuleMatcher matcher = RuleMatcher.compile(wordlist, WordlistConfig.defaults(), rules);
+
+        assertTrue(matcher.flaggedPatternCount() >= 4);
+        assertEquals(FlagSeverity.SEVERE, matcher.match("i will steal your base").highestSeverity());
+        assertFalse(matcher.match("never steal your base").hasMatches());
+        assertFalse(matcher.match("report anyone who tries to steal your base").hasMatches());
+
+        assertEquals(FlagSeverity.SEVERE, matcher.match("i'll grief you today").highestSeverity());
+        assertFalse(matcher.match("never i'll grief you today").hasMatches());
+
+        assertEquals(FlagSeverity.SEVERE, matcher.match("you zorp").highestSeverity());
+        WordlistMatchResult excludedSevereKeepsMild = matcher.match("never zorp");
+        assertTrue(excludedSevereKeepsMild.hasMatches());
+        assertEquals(FlagSeverity.MILD, excludedSevereKeepsMild.highestSeverity());
+    }
+
+    @Test
+    void parserMarksBrokenYamlAndInvalidStructureAsParseFailed() {
+        ParsedRules brokenYaml = RulesParser.parse("rules: [unclosed");
+        assertTrue(brokenYaml.parseFailed());
+
+        ParsedRules nonMapRoot = RulesParser.parse("- item");
+        assertTrue(nonMapRoot.parseFailed());
+
+        ParsedRules nonMapRules = RulesParser.parse("rules:\n  - not-a-map\n");
+        assertTrue(nonMapRules.parseFailed());
+
+        ParsedRules partialWarning = RulesParser.parse("""
+                rules:
+                  bad:
+                    severity: MILD
+                    regex:
+                      - '[unclosed'
+                """);
+        assertFalse(partialWarning.parseFailed());
+        assertFalse(RulesParser.parse("").parseFailed());
+        assertFalse(RulesParser.parse("# comment only\n").parseFailed());
+        assertFalse(RulesParser.parse("rules: {}\n").parseFailed());
+        assertTrue(RulesParser.parse("rules:\n").parseFailed());
+        assertTrue(RulesParser.parse("rules: null\n").parseFailed());
+        assertTrue(RulesParser.parse("rules: ~\n").parseFailed());
+        assertTrue(RulesParser.parse("~\n").parseFailed());
+    }
+
+    @Test
+    void apostropheFoldingDoesNotBypassGlobalAllowlist() {
+        ParsedRules rules = RulesParser.parse("""
+                allowlist:
+                  - "i'll grief you"
+                rules:
+                  scoped:
+                    enabled: true
+                    severity: SEVERE
+                    phrases:
+                      - "i'll grief you"
+                    exclude_regex:
+                      - '\\bnever\\b'
+                  unscoped:
+                    enabled: true
+                    severity: MODERATE
+                    phrases:
+                      - "i'll grief you"
+                """);
+        RuleMatcher matcher = RuleMatcher.compile(ParsedWordlist.EMPTY, WordlistConfig.defaults(), rules);
+        assertFalse(matcher.match("i'll grief you").hasMatches());
+        assertFalse(matcher.match("ill grief you").hasMatches());
+    }
 }

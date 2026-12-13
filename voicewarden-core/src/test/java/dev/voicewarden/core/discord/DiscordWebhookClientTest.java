@@ -95,6 +95,19 @@ class DiscordWebhookClientTest {
         throw new AssertionError("No Components V2 container in payload: " + payload);
     }
 
+    @Test
+    void commandActionRendersCommandLabelAndWarnAccentColor() {
+        WebhookTarget target = new WebhookTarget(true, server.url(), "VoiceWarden", "", 0,
+                "Voice flag", "VoiceWarden alerts", List.of(), IncludeTranscriptMode.BOTH, false, false);
+        DiscordMessages messages = new DiscordMessages(new DiscordWebhookConfig(target, target, target, 5, 0, 20, "Lobby", "lobby-1"));
+        FlagWebhookPayload payload = new FlagWebhookPayload(STEVE, "Steve", FlagSeverity.SEVERE, ConfirmationState.CONFIRMED,
+                List.of("badword"), "badword", VoiceAction.COMMAND, null, TS);
+
+        JsonObject card = container(messages.flag(payload, false).payload());
+        assertEquals(DiscordMessages.COLOR_WARN, card.get("accent_color").getAsInt());
+        assertTrue(textDisplays(card).stream().anyMatch(text -> text.contains("**Action** command")));
+    }
+
     private static List<String> textDisplays(JsonObject container) {
         List<String> out = new ArrayList<>();
         for (JsonElement element : container.getAsJsonArray("components")) {

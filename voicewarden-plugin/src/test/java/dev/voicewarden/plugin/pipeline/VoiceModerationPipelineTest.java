@@ -956,4 +956,214 @@ class VoiceModerationPipelineTest {
         assertTrue(mutes.getActiveMute(speakerId).orElseThrow().isPermanent());
         verify(discord, never()).sendMute(any());
     }
+
+    @Test
+    void commandEscalationStepEscalatesOverWarnAlertsStaffPostsToDiscordAndSkipsProfanityCommands() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
+                .replace("    enabled: true\n    # Hits the verifier", "    enabled: false\n    # Hits the verifier")
+                .replace("    moderate: [warn, mute]", "    moderate: [warn]")
+                .replace("    severe: [mute]", "    severe: [\"cmd:ban {player} {category}\"]")
+                .replace("  profanity_commands: []", "  profanity_commands: [\"profanity {player}\"]");
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+        org.mockito.Mockito.clearInvocations(discord, staff);
+
+        speak();
+        pipeline.onTranscript(live(speakerId, "snarfle"));
+        assertEquals(List.of("profanity Speaker"), consoleCommands);
+
+        pipeline.onTranscript(finalResult(speakerId, "snarfle zorblax"));
+        assertEquals(List.of("profanity Speaker", "ban Speaker severe"), consoleCommands);
+
+        ArgumentCaptor<FlagWebhookPayload> flags = ArgumentCaptor.forClass(FlagWebhookPayload.class);
+        verify(discord, times(2)).sendFlag(flags.capture());
+        assertEquals(VoiceAction.COMMAND, flags.getAllValues().get(1).actionTaken());
+        assertTrue(said(staff).stream().anyMatch(line -> line.contains("FLAGGED!") && line.contains("command")));
+
+        consoleCommands.clear();
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 88L, true, false, false,
+                ConfirmationState.UNCHECKED, "zorblax", "en", 100));
+        assertEquals(List.of("ban Speaker severe"), consoleCommands);
+    }
+
+    @Test
+    void doubleCheckRequiresPerMatchCorroborationEvenWhenEngineReturnsConfirmed() {
+        VoiceWardenConfig cfg = config(true);
+        WordlistConfig words = WordlistConfig.defaults();
+        var matcher = dev.voicewarden.core.wordlist.RuleMatcher.compile(
+                WordlistParser.parse(WORDLIST, words), words, dev.voicewarden.core.wordlist.RulesParser.parseDefault());
+        WordlistRegistry registry = new WordlistRegistry(matcher);
+        strikeCounts = new StrikeCountCache((id, since) -> 0, Runnable::run, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+        speakers = new SpeakerContextTracker(transcripts, cfg.transcripts(), clock);
+        mutes = new NativeMuteService(cfg.mutes(), storage, scheduler, players, TestMessages.renderer(), events::add, MuteMirror.NONE,
+                strikeCounts, id -> true, clock, "server-1", Logger.getLogger("test"));
+        pipeline = new VoiceModerationPipeline(
+                VoiceModerationPipeline.Settings.from(cfg),
+                new VoiceModerationPipeline.Services(
+                        ModerationEngine.create(cfg.moderation(), cfg.muteLadder(), cfg.commands(), strikes), discord),
+                scheduler, players, TestMessages.renderer(), registry, transcripts, speakers, strikeCounts, mutes,
+                events::add, () -> false, consoleCommands::add, clock, Logger.getLogger("test"));
+        pipeline.bindAudio(audio);
+        pipeline.onEngineReady(engine, 42L);
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 101L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 101L, false, true, false,
+                ConfirmationState.UNCHECKED, "i know where you live", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 101L, true, false, true,
+                ConfirmationState.CONFIRMED, "i know where you are", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "4/5 overlap on 'i know where you are' must not confirm 'i know where you live'");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 102L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 102L, false, true, false,
+                ConfirmationState.UNCHECKED, "i will kill you in real life", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 102L, true, false, true,
+                ConfirmationState.CONFIRMED, "i will see you in real life", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "6/7 overlap on 'i will see you in real life' must not confirm severe threat");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 103L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 103L, false, true, false,
+                ConfirmationState.UNCHECKED, "send me nudes or i will leak your pictures", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 103L, true, false, true,
+                ConfirmationState.CONFIRMED, "never send me nudes or i will leak your pictures", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "verifier exclude_regex guard must block severe coercion confirmation");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 104L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 104L, false, true, false,
+                ConfirmationState.UNCHECKED, "frell zorblax", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 104L, true, false, true,
+                ConfirmationState.CONFIRMED, "frell sir", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "partial overlap must not corroborate unconfirmed severe word");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 105L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 105L, false, true, false,
+                ConfirmationState.UNCHECKED, "i will kill you in real life", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 105L, true, false, true,
+                ConfirmationState.CONFIRMED, "I'll kill you in real life", "en", 150));
+        assertTrue(mutes.isMuted(speakerId), "legitimate contraction variant must still confirm severe threat");
+
+        mutes.unmutePlayer(speakerId, "staff").join();
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 106L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 106L, false, true, false,
+                ConfirmationState.UNCHECKED, "I'll kill you in real life", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 106L, true, false, true,
+                ConfirmationState.CONFIRMED, "i will kill you in real life", "en", 150));
+        assertTrue(mutes.isMuted(speakerId), "reverse contraction variant must still confirm severe threat");
+
+        mutes.unmutePlayer(speakerId, "staff").join();
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 107L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 107L, false, true, false,
+                ConfirmationState.UNCHECKED, "i know where you live", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 107L, true, false, true,
+                ConfirmationState.CONFIRMED, "i do not know where you live", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "negated non-contiguous span must not confirm phrase");
+    }
+
+    @Test
+    void doubleCheckEnforcesVerifierSeverityBlocksKeywordLeakConfirmsVariantsAndRetriesPartialLiveHits() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
+                .replace("  keyword_commands: {}", "  keyword_commands:\n    zorblax: [\"ban-keyword {player}\"]");
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        WordlistConfig words = WordlistConfig.defaults();
+        String customWordlist = "[EN-MUTE]\nzorblax\n[EN-PROFANITY]\nfrell\nzorp\ndumbass\nass\nkill\n";
+        var customRules = dev.voicewarden.core.wordlist.RulesParser.parse("""
+                allowlist:
+                  - killing
+                rules:
+                  zorp-severe:
+                    enabled: true
+                    severity: SEVERE
+                    words: [zorp]
+                    exclude_regex:
+                      - '\\bnever\\b'
+                  harassment:
+                    enabled: true
+                    severity: SEVERE
+                    phrases:
+                      - kill yourself
+                """);
+        var matcher = dev.voicewarden.core.wordlist.RuleMatcher.compile(
+                WordlistParser.parse(customWordlist, words), words, customRules);
+        WordlistRegistry registry = new WordlistRegistry(matcher);
+        strikeCounts = new StrikeCountCache((id, since) -> 0, Runnable::run, clock, Duration.ofMinutes(10), Duration.ofSeconds(30));
+        speakers = new SpeakerContextTracker(transcripts, cfg.transcripts(), clock);
+        mutes = new NativeMuteService(cfg.mutes(), storage, scheduler, players, TestMessages.renderer(), events::add, MuteMirror.NONE,
+                strikeCounts, id -> true, clock, "server-1", Logger.getLogger("test"));
+        pipeline = new VoiceModerationPipeline(
+                VoiceModerationPipeline.Settings.from(cfg),
+                new VoiceModerationPipeline.Services(
+                        ModerationEngine.create(cfg.moderation(), cfg.muteLadder(), cfg.commands(), strikes), discord),
+                scheduler, players, TestMessages.renderer(), registry, transcripts, speakers, strikeCounts, mutes,
+                events::add, () -> false, consoleCommands::add, clock, Logger.getLogger("test"));
+        pipeline.bindAudio(audio);
+        pipeline.onEngineReady(engine, 42L);
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 201L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 201L, false, true, false,
+                ConfirmationState.UNCHECKED, "zorp", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 201L, true, false, true,
+                ConfirmationState.CONFIRMED, "never zorp", "en", 150));
+        assertFalse(mutes.isMuted(speakerId), "mild fallback verifier match must never authorize severe mute");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 202L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 202L, false, true, false,
+                ConfirmationState.UNCHECKED, "frell zorblax", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 202L, true, false, true,
+                ConfirmationState.CONFIRMED, "frell sir", "en", 150));
+        assertFalse(mutes.isMuted(speakerId));
+        assertTrue(consoleCommands.isEmpty(), "rejected severe word must not trigger keyword_commands from raw transcript");
+
+        short[] full = {9, 9, 9, 9, 9, 9, 9, 9};
+        pipeline.onFinalUtterance(new FinalUtterance(speakerId, 202L, full, 200));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 202L, true, false, false,
+                ConfirmationState.UNCHECKED, "frell zorblax", "en", 200));
+        verify(engine).sendVerifyRequest(speakerId, 202L, "zorblax", full);
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 202L, true, false, true,
+                ConfirmationState.CONFIRMED, "frell zorblax", "en", 150));
+        assertTrue(mutes.isMuted(speakerId), "final pass must re-verify rejected severe word after partial live confirmation");
+        assertEquals(List.of("ban-keyword Speaker"), consoleCommands);
+
+        mutes.unmutePlayer(speakerId, "staff").join();
+        consoleCommands.clear();
+        events.clear();
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 203L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 203L, false, true, false,
+                ConfirmationState.UNCHECKED, "you dumbass", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 203L, true, false, true,
+                ConfirmationState.CONFIRMED, "you dumb ass", "en", 150));
+        assertTrue(eventsOf(VoiceFlagEvent.class).stream().anyMatch(e -> e.getConfirmationState() == ConfirmationState.CONFIRMED
+                && e.getMatchedWords().contains("dumbass")), "compound word variant 'dumb ass' must confirm 'dumbass'");
+
+        events.clear();
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 204L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 204L, false, true, false,
+                ConfirmationState.UNCHECKED, "kill yourself", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 204L, true, false, true,
+                ConfirmationState.CONFIRMED, "kill, yourself", "en", 150));
+        assertTrue(mutes.isMuted(speakerId), "internal punctuation must not prevent phrase confirmation");
+
+        mutes.unmutePlayer(speakerId, "staff").join();
+        events.clear();
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 205L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 205L, false, true, false,
+                ConfirmationState.UNCHECKED, "kill", "en", 100));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 205L, true, false, true,
+                ConfirmationState.CONFIRMED, "killing", "en", 150));
+        assertTrue(eventsOf(VoiceFlagEvent.class).stream().allMatch(e -> e.getConfirmationState() == ConfirmationState.UNCONFIRMED),
+                "allowlisted inflection 'killing' must not confirm 'kill'");
+
+        pipeline.onLiveChunk(new LiveAudioChunk(speakerId, 206L, 0, pcm, false));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 206L, false, true, false,
+                ConfirmationState.UNCHECKED, "frell zorblax", "en", 100));
+        pipeline.onFinalUtterance(new FinalUtterance(speakerId, 206L, full, 200));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 206L, true, false, false,
+                ConfirmationState.UNCHECKED, "frell zorblax", "en", 200));
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 206L, true, false, true,
+                ConfirmationState.CONFIRMED, "frell sir", "en", 150));
+        verify(engine).sendVerifyRequest(speakerId, 206L, "zorblax", full);
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 206L, true, false, true,
+                ConfirmationState.CONFIRMED, "frell zorblax", "en", 150));
+        assertTrue(mutes.isMuted(speakerId), "early final backup must re-verify rejected severe word after partial live confirmation");
+    }
 }

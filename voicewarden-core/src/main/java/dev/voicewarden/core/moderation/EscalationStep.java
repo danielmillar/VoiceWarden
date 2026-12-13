@@ -21,7 +21,13 @@ public record EscalationStep(
         if (duration != null && !duration.isPositive()) {
             throw new IllegalArgumentException("Step mute duration must be positive");
         }
+        if (action == VoiceAction.COMMAND && command == null) {
+            throw new IllegalArgumentException("Command steps must specify a command");
+        }
         if (command != null) {
+            if (action != VoiceAction.COMMAND) {
+                throw new IllegalArgumentException("Only command steps may specify a command");
+            }
             command = command.strip();
             if (command.isEmpty()) {
                 throw new IllegalArgumentException("Command step must not be blank");
@@ -50,7 +56,7 @@ public record EscalationStep(
     }
 
     public static EscalationStep command(String command) {
-        return new EscalationStep(VoiceAction.REPORT, false, null, Objects.requireNonNull(command, "command"));
+        return new EscalationStep(VoiceAction.COMMAND, false, null, Objects.requireNonNull(command, "command"));
     }
 
     public static List<EscalationStep> fromActions(List<VoiceAction> actions) {
@@ -89,7 +95,7 @@ public record EscalationStep(
     }
 
     public boolean isCommand() {
-        return command != null;
+        return action == VoiceAction.COMMAND;
     }
 
     public boolean isPermanentMute() {
