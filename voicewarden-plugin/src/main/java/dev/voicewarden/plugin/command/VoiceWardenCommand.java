@@ -256,7 +256,7 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         lines.add(stat(sender, "Buffers", status.liveBuffers() + " live utterances, " + status.cachedUtterances() + " finished utterances"));
         lines.add(stat(sender, "Mutes", runtime.mutes().getActiveMutes().size() + " active"));
         lines.add(stat(sender, "Storage", storageSummary(runtime.storageStatus())));
-        lines.add(stat(sender, "Voice", runtime.voiceBackends().isEmpty() ? "no voice plugin hooked" : String.join(", ", runtime.voiceBackends())));
+        lines.add(stat(sender, "Voice", voiceStatsDetail(runtime.voiceBackends(), runtime.pendingRestartVoiceBackends())));
         lines.add(Component.empty());
         replies.deliver(sender, lines);
     }
@@ -283,9 +283,9 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         AdminRuntime.StorageStatus storage = runtime.storageStatus();
         lines.add(check(sender, storage.available(), "Storage", storageSummary(storage)));
         List<String> backends = runtime.voiceBackends();
-        lines.add(check(sender, !backends.isEmpty(), "Voice chat", backends.isEmpty()
-                ? "no Simple Voice Chat or PlasmoVoice hook is active"
-                : String.join(", ", backends)));
+        List<String> pendingRestart = runtime.pendingRestartVoiceBackends();
+        boolean voiceHealthy = !backends.isEmpty() && pendingRestart.isEmpty();
+        lines.add(check(sender, voiceHealthy, "Voice chat", voiceTestDetail(backends, pendingRestart)));
         RuleMatcher rules = runtime.rules();
         String wordSummary = rules.flaggedPatternCount() + " flagged patterns, " + rules.allowPatternCount() + " allowed patterns";
         if (rules.ruleCount() > 0) {
@@ -607,5 +607,29 @@ public final class VoiceWardenCommand implements CommandExecutor, TabCompleter {
         }
         String failure = storage.lastFailure().isBlank() ? "" : ": " + storage.lastFailure();
         return storage.description() + " unavailable, using in-memory fallback with " + storage.pendingWrites() + " writes queued" + failure;
+    }
+
+    private static String voiceStatsDetail(List<String> backends, List<String> pendingRestart) {
+        if (pendingRestart.isEmpty()) {
+            return backends.isEmpty() ? "no voice plugin hooked" : String.join(", ", backends);
+        }
+        String pending = String.join(", ", pendingRestart);
+        if (backends.isEmpty()) {
+            return pending + " (restart required)";
+        }
+        return String.join(", ", backends) + " (" + pending + " requires a server restart)";
+    }
+
+    private static String voiceTestDetail(List<String> backends, List<String> pendingRestart) {
+        if (pendingRestart.isEmpty()) {
+            return backends.isEmpty()
+                    ? "no Simple Voice Chat or PlasmoVoice hook is active"
+                    : String.join(", ", backends);
+        }
+        String pending = String.join(", ", pendingRestart) + " requires a server restart to hook";
+        if (backends.isEmpty()) {
+            return pending;
+        }
+        return String.join(", ", backends) + " active; " + pending;
     }
 }

@@ -8,13 +8,19 @@ import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
-import de.maxhenkel.voicechat.api.events.PacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerDisconnectedEvent;
+import de.maxhenkel.voicechat.api.events.SoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.StaticSoundPacketEvent;
+import de.maxhenkel.voicechat.api.packets.EntitySoundPacket;
 import de.maxhenkel.voicechat.api.packets.MicrophonePacket;
+import de.maxhenkel.voicechat.api.packets.SoundPacket;
+import de.maxhenkel.voicechat.api.packets.StaticSoundPacket;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.bukkit.Server;
+import org.jetbrains.annotations.Nullable;
 
 public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, VoicechatPlugin {
 
@@ -22,11 +28,18 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
     public static final String PLUGIN_ID = "voicewarden";
     private static final int PRIORITY = 100;
 
+    private record WhisperSample(long sequenceNumber, boolean whispering) {
+    }
+
     private final Server server;
     private final VoicePacketPolicy policy;
     private final VoiceAudioSink sink;
+    private final Map<UUID, WhisperSample> recentMutedWhispers = new ConcurrentHashMap<>();
     private volatile boolean active;
     private volatile boolean registeredWithVoicechat;
+    private volatile boolean eventsRegistered;
+    private volatile boolean serverLoaded;
+    private volatile boolean restartRequired;
 
     SimpleVoiceChatAdapter(Server server, VoicePacketPolicy policy, VoiceAudioSink sink) {
         this.server = server;
@@ -45,8 +58,19 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
 
     @Override
     public void register() {
-        active = true;
         if (registeredWithVoicechat) {
+            if (serverLoaded && !eventsRegistered) {
+                active = false;
+                restartRequired = true;
+                return;
+            }
+            restartRequired = false;
+            active = true;
+            return;
+        }
+        if (serverLoaded) {
+            active = false;
+            restartRequired = true;
             return;
         }
         BukkitVoicechatService service = server.getServicesManager().load(BukkitVoicechatService.class);
@@ -56,11 +80,39 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
         }
         service.registerPlugin(this);
         registeredWithVoicechat = true;
+        restartRequired = false;
+        active = true;
     }
 
     @Override
     public void unregister() {
         active = false;
+        restartRequired = false;
+        recentMutedWhispers.clear();
+    }
+
+    @Override
+    public boolean isHooked() {
+        return active && (!serverLoaded || eventsRegistered);
+    }
+
+    @Override
+    public boolean requiresRestartToHook() {
+        return restartRequired;
+    }
+
+    @Override
+    public boolean canActivateWithoutRestart() {
+        return !serverLoaded || eventsRegistered;
+    }
+
+    @Override
+    public void onServerLoad() {
+        serverLoaded = true;
+        if (registeredWithVoicechat && !eventsRegistered) {
+            active = false;
+            restartRequired = true;
+        }
     }
 
     boolean isActive() {
@@ -79,6 +131,8 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
         registration.registerEvent(EntitySoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(LocationalSoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(StaticSoundPacketEvent.class, this::onSound, PRIORITY);
+        eventsRegistered = true;
+        restartRequired = false;
     }
 
     void onMicrophone(MicrophonePacketEvent event) {
@@ -104,6 +158,7 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
                 policy.gate().onUnconsentedSpeakAttempt(playerId);
             }
             case MONITOR -> {
+                recordMutedWhisper(playerId, packet);
                 sink.voiceGroup(playerId, group == null ? null : group.getId());
                 byte[] opus = packet.getOpusEncodedData();
                 if (opus == null || opus.length == 0) {
@@ -112,28 +167,87 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
                     sink.submitOpus(playerId, opus, 0, opus.length);
                 }
             }
-            case PASS -> {
-            }
+            case PASS -> recordMutedWhisper(playerId, packet);
         }
     }
 
     void onDisconnect(PlayerDisconnectedEvent event) {
+        recentMutedWhispers.remove(event.getPlayerUuid());
         if (!active) {
             return;
         }
         sink.playerLeft(event.getPlayerUuid());
     }
 
-    void onSound(PacketEvent<?> event) {
+    void onSound(SoundPacketEvent<?> event) {
         if (!active) {
             return;
         }
         VoicechatConnection receiver = event.getReceiverConnection();
-        if (receiver == null || receiver.getPlayer() == null) {
+        if (receiver != null && receiver.getPlayer() != null
+                && policy.blocksListening(receiver.getPlayer().getUuid())) {
+            event.cancel();
             return;
         }
-        if (policy.blocksListening(receiver.getPlayer().getUuid())) {
+        if (!isProximityDelivery(event)) {
+            return;
+        }
+        VoicechatConnection sender = event.getSenderConnection();
+        if (sender == null || sender.getPlayer() == null) {
+            return;
+        }
+        UUID senderId = sender.getPlayer().getUuid();
+        boolean whispering = isWhisperingDelivery(senderId, event);
+        if (policy.blocksProximitySend(senderId, whispering)) {
             event.cancel();
         }
+    }
+
+    private void recordMutedWhisper(UUID playerId, MicrophonePacket packet) {
+        if (!policy.gate().isMuted(playerId)) {
+            if (!recentMutedWhispers.isEmpty()) {
+                recentMutedWhispers.remove(playerId);
+            }
+            return;
+        }
+        Long sequenceNumber = sequenceNumberOf(packet);
+        if (sequenceNumber != null) {
+            recentMutedWhispers.put(playerId, new WhisperSample(sequenceNumber, packet.isWhispering()));
+        }
+    }
+
+    private boolean isWhisperingDelivery(UUID senderId, SoundPacketEvent<?> event) {
+        if (event.getPacket() instanceof EntitySoundPacket entityPacket) {
+            return entityPacket.isWhispering();
+        }
+        if (SoundPacketEvent.SOURCE_SPECTATOR.equals(event.getSource())
+                && event.getPacket() instanceof SoundPacket soundPacket) {
+            WhisperSample sample = recentMutedWhispers.get(senderId);
+            if (sample != null && sample.sequenceNumber() == soundPacket.getSequenceNumber()) {
+                return sample.whispering();
+            }
+        }
+        return false;
+    }
+
+    @Nullable
+    private static Long sequenceNumberOf(MicrophonePacket packet) {
+        StaticSoundPacket.Builder<?> builder = packet.staticSoundPacketBuilder();
+        if (builder == null) {
+            return null;
+        }
+        StaticSoundPacket built = builder.build();
+        return built == null ? null : built.getSequenceNumber();
+    }
+
+    private static boolean isProximityDelivery(SoundPacketEvent<?> event) {
+        String source = event.getSource();
+        if (SoundPacketEvent.SOURCE_PLUGIN.equals(source) || SoundPacketEvent.SOURCE_GROUP.equals(source)) {
+            return false;
+        }
+        if (event instanceof StaticSoundPacketEvent) {
+            return SoundPacketEvent.SOURCE_SPECTATOR.equals(source);
+        }
+        return event instanceof EntitySoundPacketEvent || event instanceof LocationalSoundPacketEvent;
     }
 }

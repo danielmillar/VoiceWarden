@@ -2,8 +2,10 @@ package dev.voicewarden.plugin.voice;
 
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import org.jetbrains.annotations.Nullable;
 import su.plo.voice.api.addon.AddonInitializer;
 import su.plo.voice.api.addon.AddonLoaderScope;
 import su.plo.voice.api.addon.AddonsLoader;
@@ -13,10 +15,12 @@ import su.plo.voice.api.encryption.Encryption;
 import su.plo.voice.api.encryption.EncryptionException;
 import su.plo.voice.api.event.EventPriority;
 import su.plo.voice.api.server.PlasmoVoiceServer;
+import su.plo.voice.api.server.audio.line.ServerSourceLine;
+import su.plo.voice.api.server.audio.source.ServerAudioSource;
 import su.plo.voice.api.server.event.audio.source.PlayerSpeakEndEvent;
 import su.plo.voice.api.server.event.audio.source.PlayerSpeakEvent;
-import su.plo.voice.api.server.event.connection.UdpPacketSendEvent;
-import su.plo.voice.proto.packets.udp.clientbound.SourceAudioPacket;
+import su.plo.voice.api.server.event.audio.source.ServerSourceCreatedEvent;
+import su.plo.voice.api.server.player.VoicePlayer;
 
 @Addon(id = "voicewarden", name = "VoiceWarden", version = "1.0.0", authors = {"Daniel Millar"}, scope = AddonLoaderScope.SERVER)
 public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonInitializer {
@@ -27,6 +31,7 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     private final VoiceAudioSink sink;
     private final Logger logger;
     private final AddonsLoader addons;
+    private final Predicate<VoicePlayer> listenFilter = this::allowsListening;
     private volatile boolean active;
     private volatile boolean decryptFailureLogged;
     private volatile boolean loaded;
@@ -36,10 +41,20 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     private PlasmoVoiceServer voiceServer;
 
     PlasmoVoiceAdapter(VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger, AddonsLoader addons) {
+        this(policy, sink, logger, addons, null);
+    }
+
+    PlasmoVoiceAdapter(
+            VoicePacketPolicy policy,
+            VoiceAudioSink sink,
+            Logger logger,
+            AddonsLoader addons,
+            @Nullable PlasmoVoiceServer voiceServer) {
         this.addons = Objects.requireNonNull(addons, "addons");
         this.policy = Objects.requireNonNull(policy, "policy");
         this.sink = Objects.requireNonNull(sink, "sink");
         this.logger = Objects.requireNonNull(logger, "logger");
+        this.voiceServer = voiceServer;
     }
 
     static VoiceBackendAdapter create(VoicePacketPolicy policy, VoiceAudioSink sink, Logger logger) {
@@ -57,6 +72,8 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
         if (!loaded) {
             addons.load(this);
             loaded = true;
+        } else if (handlersRegistered) {
+            attachListenFilterToExistingSources();
         }
     }
 
@@ -65,9 +82,10 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
         if (handlersRegistered) {
             return;
         }
-        voiceServer.getEventBus().register(this, PlayerSpeakEvent.class, EventPriority.HIGHEST, this::onSpeak);
-        voiceServer.getEventBus().register(this, PlayerSpeakEndEvent.class, EventPriority.HIGHEST, this::onSpeakEnd);
-        voiceServer.getEventBus().register(this, UdpPacketSendEvent.class, EventPriority.HIGHEST, this::onUdpSend);
+        voiceServer.getEventBus().register(this, PlayerSpeakEvent.class, EventPriority.LOWEST, this::onSpeak);
+        voiceServer.getEventBus().register(this, PlayerSpeakEndEvent.class, EventPriority.LOWEST, this::onSpeakEnd);
+        voiceServer.getEventBus().register(this, ServerSourceCreatedEvent.class, EventPriority.HIGHEST, this::onSourceCreated);
+        attachListenFilterToExistingSources();
         handlersRegistered = true;
         logger.info("PlasmoVoice initialised the VoiceWarden addon.");
     }
@@ -75,6 +93,7 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     @Override
     public void onAddonShutdown() {
         active = false;
+        detachListenFilterFromExistingSources();
         handlersRegistered = false;
         loaded = false;
     }
@@ -87,6 +106,7 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     @Override
     public void close() {
         active = false;
+        detachListenFilterFromExistingSources();
         PlasmoVoiceServer current = voiceServer;
         if (current != null && handlersRegistered) {
             current.getEventBus().unregister(this);
@@ -99,7 +119,7 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     }
 
     void onSpeak(PlayerSpeakEvent event) {
-        if (!active) {
+        if (!active || event.isCancelled()) {
             return;
         }
         UUID playerId = event.getPlayer().getInstance().getUuid();
@@ -124,27 +144,61 @@ public final class PlasmoVoiceAdapter implements VoiceBackendAdapter, AddonIniti
     }
 
     void onSpeakEnd(PlayerSpeakEndEvent event) {
-        if (!active) {
+        if (!active || event.isCancelled()) {
             return;
         }
         UUID playerId = event.getPlayer().getInstance().getUuid();
         if (policy.gate().isMuted(playerId) || policy.isBlockedForMissingConsent(playerId)) {
-            event.setCancelled(true);
             return;
         }
         sink.speakingStopped(playerId);
     }
 
-    void onUdpSend(UdpPacketSendEvent event) {
-        if (!active || !(event.getPacket() instanceof SourceAudioPacket)) {
+    void onSourceCreated(ServerSourceCreatedEvent event) {
+        attachListenFilter(event.getSource());
+    }
+
+    boolean allowsListening(@Nullable VoicePlayer receiver) {
+        if (!active || receiver == null || receiver.getInstance() == null) {
+            return true;
+        }
+        return !policy.blocksListening(receiver.getInstance().getUuid());
+    }
+
+    private void attachListenFilterToExistingSources() {
+        PlasmoVoiceServer current = voiceServer;
+        if (current == null || current.getSourceLineManager() == null) {
             return;
         }
-        if (event.getConnection() == null || event.getConnection().getPlayer() == null) {
+        for (ServerSourceLine line : current.getSourceLineManager().getLines()) {
+            for (ServerAudioSource<?> source : line.getSources()) {
+                attachListenFilter(source);
+            }
+        }
+    }
+
+    private void detachListenFilterFromExistingSources() {
+        PlasmoVoiceServer current = voiceServer;
+        if (current == null || current.getSourceLineManager() == null) {
             return;
         }
-        UUID receiverId = event.getConnection().getPlayer().getInstance().getUuid();
-        if (policy.blocksListening(receiverId)) {
-            event.setCancelled(true);
+        for (ServerSourceLine line : current.getSourceLineManager().getLines()) {
+            for (ServerAudioSource<?> source : line.getSources()) {
+                source.removeFilter(listenFilter);
+            }
+        }
+    }
+
+    private void attachListenFilter(@Nullable ServerAudioSource<?> source) {
+        if (source == null || source.getFilters().contains(listenFilter)) {
+            return;
+        }
+        try {
+            source.addFilter(listenFilter);
+        } catch (IllegalArgumentException e) {
+            if (!source.getFilters().contains(listenFilter)) {
+                throw e;
+            }
         }
     }
 

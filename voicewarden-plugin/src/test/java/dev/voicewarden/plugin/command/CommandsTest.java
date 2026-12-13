@@ -80,6 +80,7 @@ class CommandsTest {
     private final Player regular = players.join("Regular");
     private final CommandSender console = mock(CommandSender.class);
     private final List<String> backends = new ArrayList<>(List.of("Simple Voice Chat"));
+    private final List<String> pendingRestartBackends = new ArrayList<>();
 
     private AdminRuntime.ReloadResult reloadResult = AdminRuntime.ReloadResult.ok(List.of());
     private NativeMuteService mutes;
@@ -119,6 +120,7 @@ class CommandsTest {
         lenient().when(runtime.audioStats()).thenReturn(Optional.of(new AudioPipelineStats(100, 100, 0, 0, 5, 1, 1, 0, 0, 0, 0, 0, 0, 0)));
         lenient().when(runtime.engineState()).thenReturn("running");
         lenient().when(runtime.voiceBackends()).thenAnswer(inv -> backends);
+        lenient().when(runtime.pendingRestartVoiceBackends()).thenAnswer(inv -> pendingRestartBackends);
         lenient().when(runtime.rules()).thenReturn(rules);
         lenient().when(runtime.defaultMuteDuration()).thenReturn(Duration.ofMinutes(60));
         lenient().when(runtime.updates()).thenReturn(updates);
@@ -286,6 +288,23 @@ class CommandsTest {
         assertTrue(lines.contains(" ✘ Voice chat: no Simple Voice Chat or PlasmoVoice hook is active"));
         assertTrue(lines.contains(" ✔ Word list: 1 flagged patterns, 0 allowed patterns"));
         verify(discord).sendTest(TestTarget.ALL);
+    }
+
+    @Test
+    void selfTestAndStatsReportVoiceBackendsPendingServerRestart() {
+        backends.clear();
+        pendingRestartBackends.add("Simple Voice Chat");
+        run(console, "test");
+        assertTrue(said(console).contains(" ✘ Voice chat: Simple Voice Chat requires a server restart to hook"));
+        run(console, "stats");
+        assertTrue(said(console).stream().anyMatch(line -> line.contains("Voice: Simple Voice Chat (restart required)")));
+
+        clearInvocations(console);
+        backends.add("PlasmoVoice");
+        run(console, "test");
+        assertTrue(said(console).contains(" ✘ Voice chat: PlasmoVoice active; Simple Voice Chat requires a server restart to hook"));
+        run(console, "stats");
+        assertTrue(said(console).stream().anyMatch(line -> line.contains("Voice: PlasmoVoice (Simple Voice Chat requires a server restart)")));
     }
 
     @Test
