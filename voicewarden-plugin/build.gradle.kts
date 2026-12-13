@@ -62,7 +62,6 @@ tasks.shadowJar {
     relocate("com.google.gson", "dev.voicewarden.libs.gson")
     relocate("com.google.errorprone", "dev.voicewarden.libs.errorprone")
     relocate("com.mysql", "dev.voicewarden.libs.mysql")
-    relocate("com.google.protobuf", "dev.voicewarden.libs.protobuf")
     relocate("org.mariadb", "dev.voicewarden.libs.mariadb")
     exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
     exclude("module-info.class", "META-INF/versions/*/module-info.class")
@@ -89,6 +88,15 @@ val verifyShadowJar by tasks.registering {
             )
         }
         JarFile(file).use { jar ->
+            val maxUncompressedBytes = 20_000_000L
+            val uncompressedBytes = jar.entries().asSequence()
+                .filter { !it.isDirectory && it.size > 0L }
+                .sumOf { it.size }
+            if (uncompressedBytes >= maxUncompressedBytes) {
+                throw GradleException(
+                    "${file.name} uncompressed size is $uncompressedBytes bytes, exceeding Hangar's 20 MB budget (21 MB hard limit).",
+                )
+            }
             if (jar.manifest?.mainAttributes?.getValue("Multi-Release") != "true") {
                 throw GradleException("${file.name} manifest must declare Multi-Release: true for relocated multi-release dependencies.")
             }
@@ -118,7 +126,6 @@ val verifyShadowJar by tasks.registering {
                 "com/google/gson/" to "dev/voicewarden/libs/gson/",
                 "com/google/errorprone/" to "dev/voicewarden/libs/errorprone/",
                 "com/mysql/" to "dev/voicewarden/libs/mysql/",
-                "com/google/protobuf/" to "dev/voicewarden/libs/protobuf/",
                 "org/mariadb/" to "dev/voicewarden/libs/mariadb/",
             )
             for ((original, relocated) in relocations) {
@@ -135,7 +142,7 @@ val verifyShadowJar by tasks.registering {
                     )
                 }
             }
-            val providedByPaper = listOf("org/sqlite/", "org/yaml/snakeyaml/", "org/slf4j/")
+            val providedByPaper = listOf("org/sqlite/", "org/yaml/snakeyaml/", "org/slf4j/", "com/google/protobuf/", "dev/voicewarden/libs/protobuf/")
             for (provided in providedByPaper) {
                 val leaked = normalizedNames.firstOrNull { it.startsWith(provided) }
                 if (leaked != null) {
