@@ -384,6 +384,31 @@ class ResilientStorageManagerTest {
         assertEquals(0, storage.pendingWriteCount());
     }
 
+    @Test
+    void queuedExpiredMuteDeactivationDoesNotDeactivateNewerMuteOnPrimaryReconnect() throws Exception {
+        try (SqliteStorageProvider direct = new SqliteStorageProvider(sqliteConfig())) {
+            direct.saveMute(mute(steve, NOW.minus(Duration.ofMinutes(10)), Duration.ofMinutes(5), "lobby"), "severe");
+            direct.saveMute(mute(steve, NOW, Duration.ofHours(1), "survival"), null);
+        }
+        AtomicBoolean databaseUp = new AtomicBoolean(false);
+        ResilientStorageManager storage = manager(() -> {
+            if (!databaseUp.get()) {
+                throw new java.sql.SQLException("offline");
+            }
+            return new SqliteStorageProvider(sqliteConfig());
+        }, Duration.ofMinutes(1));
+        storage.start();
+        assertFalse(storage.reconnectNow().get(2, TimeUnit.SECONDS));
+
+        storage.deactivateExpiredMutes(steve, NOW);
+        storage.saveAutomaticMuteIfStronger(mute(steve, NOW.plusSeconds(1), Duration.ofMinutes(5), "lobby"), "severe", NOW.plusSeconds(1));
+        databaseUp.set(true);
+        assertTrue(storage.reconnectNow().get(5, TimeUnit.SECONDS));
+
+        assertEquals(NOW.plus(Duration.ofHours(1)), storage.findActiveMute(steve, NOW).orElseThrow().expiresAt());
+        assertEquals(1, storage.countAutomaticMutesInWindow(steve, NOW.minus(Duration.ofHours(1)), true, null));
+    }
+
     private static void awaitTrue(BooleanSupplier condition, Duration timeout) throws InterruptedException {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (!condition.getAsBoolean()) {

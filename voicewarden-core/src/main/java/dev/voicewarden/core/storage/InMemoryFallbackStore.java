@@ -54,6 +54,26 @@ public final class InMemoryFallbackStore implements StorageProvider {
     }
 
     @Override
+    public boolean saveAutomaticMuteIfStronger(VoiceMuteRecord mute, String category, Instant now) {
+        Objects.requireNonNull(mute, "mute");
+        Objects.requireNonNull(now, "now");
+        return locked(() -> {
+            VoiceMuteRecord existing = findStrongestActiveLocked(mute.playerId(), now);
+            if (existing != null && supersedesAutomatic(existing, mute.expiresAt(), now)) {
+                return false;
+            }
+            for (int i = 0; i < mutes.size(); i++) {
+                StoredMute entry = mutes.get(i);
+                if (entry.record().playerId().equals(mute.playerId()) && entry.record().active()) {
+                    mutes.set(i, new StoredMute(entry.record().withActive(false), entry.category()));
+                }
+            }
+            mutes.add(new StoredMute(mute, category == null || category.isBlank() ? null : category));
+            return true;
+        });
+    }
+
+    @Override
     public int deactivateActiveMutes(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         return locked(() -> {
@@ -70,18 +90,65 @@ public final class InMemoryFallbackStore implements StorageProvider {
     }
 
     @Override
-    public Optional<VoiceMuteRecord> findActiveMute(UUID playerId, Instant now) {
+    public int deactivateExpiredMutes(UUID playerId, Instant now) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(now, "now");
         return locked(() -> {
-            for (int i = mutes.size() - 1; i >= 0; i--) {
-                VoiceMuteRecord mute = mutes.get(i).record();
-                if (mute.playerId().equals(playerId) && mute.isEffectivelyActive(now)) {
-                    return Optional.of(mute);
+            int changed = 0;
+            for (int i = 0; i < mutes.size(); i++) {
+                StoredMute entry = mutes.get(i);
+                VoiceMuteRecord record = entry.record();
+                if (record.playerId().equals(playerId) && record.active() && record.isExpired(now)) {
+                    mutes.set(i, new StoredMute(record.withActive(false), entry.category()));
+                    changed++;
                 }
             }
-            return Optional.empty();
+            return changed;
         });
+    }
+
+    @Override
+    public Optional<VoiceMuteRecord> findActiveMute(UUID playerId, Instant now) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(now, "now");
+        return locked(() -> Optional.ofNullable(findStrongestActiveLocked(playerId, now)));
+    }
+
+    private VoiceMuteRecord findStrongestActiveLocked(UUID playerId, Instant now) {
+        VoiceMuteRecord best = null;
+        for (int i = mutes.size() - 1; i >= 0; i--) {
+            VoiceMuteRecord mute = mutes.get(i).record();
+            if (!mute.playerId().equals(playerId) || !mute.isEffectivelyActive(now)) {
+                continue;
+            }
+            if (best == null || isStrictlyStronger(mute, best)) {
+                best = mute;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isStrictlyStronger(VoiceMuteRecord candidate, VoiceMuteRecord current) {
+        if (candidate.isPermanent()) {
+            return !current.isPermanent();
+        }
+        if (current.isPermanent()) {
+            return false;
+        }
+        return candidate.expiresAt().isAfter(current.expiresAt());
+    }
+
+    private static boolean supersedesAutomatic(VoiceMuteRecord existing, Instant candidateExpiresAt, Instant now) {
+        if (!existing.isEffectivelyActive(now)) {
+            return false;
+        }
+        if (existing.isPermanent()) {
+            return true;
+        }
+        if (candidateExpiresAt == null) {
+            return false;
+        }
+        return !existing.expiresAt().isBefore(candidateExpiresAt);
     }
 
     @Override
@@ -117,6 +184,15 @@ public final class InMemoryFallbackStore implements StorageProvider {
 
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return countMutes(playerId, since, networkWide, category, false);
+    }
+
+    @Override
+    public int countAutomaticMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return countMutes(playerId, since, networkWide, category, true);
+    }
+
+    private int countMutes(UUID playerId, Instant since, boolean networkWide, String category, boolean automaticOnly) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(since, "since");
         boolean filterCategory = category != null && !category.isBlank();
@@ -124,7 +200,7 @@ public final class InMemoryFallbackStore implements StorageProvider {
                 .filter(entry -> entry.record().playerId().equals(playerId))
                 .filter(entry -> !entry.record().createdAt().isBefore(since))
                 .filter(entry -> networkWide || entry.record().serverId().equals(serverId))
-                .filter(entry -> !filterCategory || category.equals(entry.category()))
+                .filter(entry -> filterCategory ? category.equals(entry.category()) : (!automaticOnly || entry.category() != null))
                 .count());
     }
 

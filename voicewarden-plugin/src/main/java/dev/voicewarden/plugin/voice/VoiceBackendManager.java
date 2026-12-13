@@ -7,6 +7,7 @@ import dev.voicewarden.plugin.scheduler.TaskScheduler;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -88,6 +89,16 @@ public final class VoiceBackendManager implements VoicePacketGate {
 
     public synchronized List<String> activeBackends() {
         return registered.stream().map(VoiceBackendAdapter::name).toList();
+    }
+
+    public synchronized Set<Backend> activeBackendKinds() {
+        EnumSet<Backend> kinds = EnumSet.noneOf(Backend.class);
+        for (Map.Entry<Backend, VoiceBackendAdapter> entry : created.entrySet()) {
+            if (registered.contains(entry.getValue())) {
+                kinds.add(entry.getKey());
+            }
+        }
+        return Set.copyOf(kinds);
     }
 
     public synchronized List<String> pendingRestartBackends() {

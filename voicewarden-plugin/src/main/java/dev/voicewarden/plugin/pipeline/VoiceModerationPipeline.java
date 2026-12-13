@@ -1218,18 +1218,18 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                     if (error != null) {
                         logger.log(Level.WARNING, "Could not voice-mute " + playerName, error);
                     } else if (record != null) {
+                        alertStaff(MessageKey.ALERTS_MUTED, Map.of(
+                                "player", playerName,
+                                "duration", DurationParser.format(Optional.ofNullable(duration)),
+                                "server", settings.serverId()));
+                        String appealUrl = settings.appealUrl().trim();
+                        if (!appealUrl.isEmpty()) {
+                            tellPlayer(playerId, MessageKey.APPEAL_MESSAGE, Map.of("appeal_url", appealUrl));
+                        }
                         send(current.discord().sendMute(MuteWebhookPayload.muted(
                                 record, transcript, pcm.length == 0 ? null : pcm, clock.instant(), context)), "mute");
                     }
                 });
-        alertStaff(MessageKey.ALERTS_MUTED, Map.of(
-                "player", playerName,
-                "duration", DurationParser.format(Optional.ofNullable(duration)),
-                "server", settings.serverId()));
-        String appealUrl = settings.appealUrl().trim();
-        if (!appealUrl.isEmpty()) {
-            tellPlayer(playerId, MessageKey.APPEAL_MESSAGE, Map.of("appeal_url", appealUrl));
-        }
     }
 
     private FlagWebhookPayload flagPayload(

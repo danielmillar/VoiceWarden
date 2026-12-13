@@ -1,6 +1,7 @@
 package dev.voicewarden.plugin.mute;
 
-import java.time.Duration;
+import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.bukkit.Bukkit;
@@ -10,14 +11,29 @@ public interface MuteMirror {
 
     String LUCKPERMS_PLUGIN = "LuckPerms";
 
+    enum Target {
+        SVC,
+        PLASMOVOICE
+    }
+
+    enum Outcome {
+        ENFORCED,
+        FALLBACK_NATIVE
+    }
+
     MuteMirror NONE = new MuteMirror() {
         @Override
-        public CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration) {
-            return CompletableFuture.completedFuture(null);
+        public CompletableFuture<Outcome> applyAsync(UUID playerId, String ownerId, @Nullable Instant expiresAt, Set<Target> targets) {
+            return CompletableFuture.completedFuture(Outcome.FALLBACK_NATIVE);
         }
 
         @Override
         public CompletableFuture<Void> removeAsync(UUID playerId) {
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<Void> removeOwnedByServerAsync(UUID playerId, String ownerId) {
             return CompletableFuture.completedFuture(null);
         }
 
@@ -27,9 +43,11 @@ public interface MuteMirror {
         }
     };
 
-    CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration);
+    CompletableFuture<Outcome> applyAsync(UUID playerId, String ownerId, @Nullable Instant expiresAt, Set<Target> targets);
 
     CompletableFuture<Void> removeAsync(UUID playerId);
+
+    CompletableFuture<Void> removeOwnedByServerAsync(UUID playerId, String ownerId);
 
     boolean isAvailable();
 

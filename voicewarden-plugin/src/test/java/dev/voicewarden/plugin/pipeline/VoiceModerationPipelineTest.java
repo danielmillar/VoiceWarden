@@ -928,4 +928,32 @@ class VoiceModerationPipelineTest {
         pipeline.onAcousticAbuse(soundboard);
         assertEquals(List.of("kick Speaker soundboard_spam"), consoleCommands);
     }
+
+    @Test
+    void sharedMuteLadderIgnoresManualStaffMutesAndSpeechAutoMuteDoesNotShortenStaffMute() {
+        String yaml = ConfigFiles.defaultConfigTemplate()
+                .replace("profile: ENGLISH_ACCURATE", "profile: ENGLISH")
+                .replace("    enabled: true\n    # Hits the verifier", "    enabled: false\n    # Hits the verifier")
+                .replace("  scope: CATEGORY", "  scope: SHARED");
+        VoiceWardenConfig cfg = ConfigLoader.loadConfig(yaml).value();
+        build(cfg);
+
+        mutes.mutePlayer(speakerId, "Speaker", Duration.ofMinutes(2), "manual staff mute", "Admin").join();
+        mutes.unmutePlayer(speakerId, "Admin").join();
+        org.mockito.Mockito.clearInvocations(discord, staff);
+
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 901L, true, false, false,
+                ConfirmationState.UNCHECKED, "zorblax", "en", 100));
+
+        assertEquals(START.plus(Duration.ofMinutes(5)), mutes.getActiveMute(speakerId).orElseThrow().expiresAt());
+
+        mutes.mutePlayer(speakerId, "Speaker", null, "permanent staff mute", "Admin").join();
+        org.mockito.Mockito.clearInvocations(discord, staff);
+
+        pipeline.onTranscript(new IpcMessage.TranscriptResult(speakerId, 902L, true, false, false,
+                ConfirmationState.UNCHECKED, "zorblax", "en", 100));
+
+        assertTrue(mutes.getActiveMute(speakerId).orElseThrow().isPermanent());
+        verify(discord, never()).sendMute(any());
+    }
 }

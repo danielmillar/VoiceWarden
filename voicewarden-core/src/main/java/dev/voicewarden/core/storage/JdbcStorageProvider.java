@@ -29,6 +29,8 @@ abstract class JdbcStorageProvider implements StorageProvider {
             "id, reporter_id, reporter_name, target_id, target_name, window_minutes, transcript_snapshot, "
                     + "created_at, reviewed, reviewed_by, reviewed_at, server_id";
     private static final String ACTIVE_MUTE_FILTER = "active = 1 AND (expires_at IS NULL OR expires_at > ?)";
+    private static final String STRONGEST_ACTIVE_ORDER =
+            " ORDER BY CASE WHEN expires_at IS NULL THEN 1 ELSE 0 END DESC, expires_at DESC, created_at DESC, id DESC";
 
     protected final String serverId;
     protected final int queryTimeoutSeconds;
@@ -46,6 +48,10 @@ abstract class JdbcStorageProvider implements StorageProvider {
     protected abstract <T> T withMuteConnection(SqlWork<T> work) throws SQLException;
 
     protected abstract <T> T withReportConnection(SqlWork<T> work) throws SQLException;
+
+    protected boolean supportsForUpdate() {
+        return false;
+    }
 
     private <T> T mutes(String action, SqlWork<T> work) {
         try {
@@ -115,24 +121,90 @@ abstract class JdbcStorageProvider implements StorageProvider {
     public void saveMute(VoiceMuteRecord mute, String category) {
         Objects.requireNonNull(mute, "mute");
         mutes("save mute", connection -> {
-            try (PreparedStatement statement = prepare(connection,
-                    "INSERT INTO " + MUTES + " (" + MUTE_COLUMNS + ", category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
-                statement.setString(1, mute.playerId().toString());
-                statement.setString(2, mute.playerName());
-                statement.setString(3, mute.reason());
-                statement.setString(4, mute.moderator());
-                statement.setLong(5, mute.createdAt().toEpochMilli());
-                setNullableInstant(statement, 6, mute.expiresAt());
-                statement.setBoolean(7, mute.active());
-                statement.setString(8, mute.serverId());
-                if (category == null || category.isBlank()) {
-                    statement.setNull(9, Types.VARCHAR);
-                } else {
-                    statement.setString(9, category);
+            insertMute(connection, mute, category);
+            return 1;
+        });
+    }
+
+    @Override
+    public boolean saveAutomaticMuteIfStronger(VoiceMuteRecord mute, String category, Instant now) {
+        Objects.requireNonNull(mute, "mute");
+        Objects.requireNonNull(now, "now");
+        return mutes("save automatic mute", connection -> {
+            boolean previousAutoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try {
+                String selectSql = "SELECT " + MUTE_COLUMNS + " FROM " + MUTES + " WHERE player_id = ? AND "
+                        + ACTIVE_MUTE_FILTER + STRONGEST_ACTIVE_ORDER + " LIMIT 1"
+                        + (supportsForUpdate() ? " FOR UPDATE" : "");
+                VoiceMuteRecord existing = null;
+                try (PreparedStatement statement = prepare(connection, selectSql)) {
+                    statement.setString(1, mute.playerId().toString());
+                    statement.setLong(2, now.toEpochMilli());
+                    List<VoiceMuteRecord> found = readMutes(statement);
+                    if (!found.isEmpty()) {
+                        existing = found.getFirst();
+                    }
                 }
-                return statement.executeUpdate();
+                if (existing != null && supersedesAutomatic(existing, mute.expiresAt(), now)) {
+                    connection.commit();
+                    return false;
+                }
+                try (PreparedStatement deactivate = prepare(connection,
+                        "UPDATE " + MUTES + " SET active = 0 WHERE player_id = ? AND active = 1")) {
+                    deactivate.setString(1, mute.playerId().toString());
+                    deactivate.executeUpdate();
+                }
+                insertMute(connection, mute, category);
+                connection.commit();
+                return true;
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException suppressed) {
+                    e.addSuppressed(suppressed);
+                }
+                throw e;
+            } finally {
+                try {
+                    connection.setAutoCommit(previousAutoCommit);
+                } catch (SQLException ignored) {
+                }
             }
         });
+    }
+
+    private void insertMute(Connection connection, VoiceMuteRecord mute, String category) throws SQLException {
+        try (PreparedStatement statement = prepare(connection,
+                "INSERT INTO " + MUTES + " (" + MUTE_COLUMNS + ", category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+            statement.setString(1, mute.playerId().toString());
+            statement.setString(2, mute.playerName());
+            statement.setString(3, mute.reason());
+            statement.setString(4, mute.moderator());
+            statement.setLong(5, mute.createdAt().toEpochMilli());
+            setNullableInstant(statement, 6, mute.expiresAt());
+            statement.setBoolean(7, mute.active());
+            statement.setString(8, mute.serverId());
+            if (category == null || category.isBlank()) {
+                statement.setNull(9, Types.VARCHAR);
+            } else {
+                statement.setString(9, category);
+            }
+            statement.executeUpdate();
+        }
+    }
+
+    private static boolean supersedesAutomatic(VoiceMuteRecord existing, Instant candidateExpiresAt, Instant now) {
+        if (!existing.isEffectivelyActive(now)) {
+            return false;
+        }
+        if (existing.isPermanent()) {
+            return true;
+        }
+        if (candidateExpiresAt == null) {
+            return false;
+        }
+        return !existing.expiresAt().isBefore(candidateExpiresAt);
     }
 
     @Override
@@ -148,13 +220,28 @@ abstract class JdbcStorageProvider implements StorageProvider {
     }
 
     @Override
+    public int deactivateExpiredMutes(UUID playerId, Instant now) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(now, "now");
+        return mutes("deactivate expired mutes", connection -> {
+            try (PreparedStatement statement = prepare(connection,
+                    "UPDATE " + MUTES + " SET active = 0 WHERE player_id = ? AND active = 1"
+                            + " AND expires_at IS NOT NULL AND expires_at <= ?")) {
+                statement.setString(1, playerId.toString());
+                statement.setLong(2, now.toEpochMilli());
+                return statement.executeUpdate();
+            }
+        });
+    }
+
+    @Override
     public Optional<VoiceMuteRecord> findActiveMute(UUID playerId, Instant now) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(now, "now");
         return mutes("find active mute", connection -> {
             try (PreparedStatement statement = prepare(connection,
                     "SELECT " + MUTE_COLUMNS + " FROM " + MUTES + " WHERE player_id = ? AND " + ACTIVE_MUTE_FILTER
-                            + " ORDER BY created_at DESC, id DESC LIMIT 1")) {
+                            + STRONGEST_ACTIVE_ORDER + " LIMIT 1")) {
                 statement.setString(1, playerId.toString());
                 statement.setLong(2, now.toEpochMilli());
                 List<VoiceMuteRecord> found = readMutes(statement);
@@ -192,6 +279,15 @@ abstract class JdbcStorageProvider implements StorageProvider {
 
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return countMutes(playerId, since, networkWide, category, false);
+    }
+
+    @Override
+    public int countAutomaticMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return countMutes(playerId, since, networkWide, category, true);
+    }
+
+    private int countMutes(UUID playerId, Instant since, boolean networkWide, String category, boolean automaticOnly) {
         Objects.requireNonNull(playerId, "playerId");
         Objects.requireNonNull(since, "since");
         return mutes("count mutes", connection -> {
@@ -203,6 +299,8 @@ abstract class JdbcStorageProvider implements StorageProvider {
             }
             if (category != null && !category.isBlank()) {
                 sql.append(" AND category = ?");
+            } else if (automaticOnly) {
+                sql.append(" AND category IS NOT NULL");
             }
             try (PreparedStatement statement = prepare(connection, sql.toString())) {
                 int param = 1;

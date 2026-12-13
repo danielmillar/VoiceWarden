@@ -134,6 +134,11 @@ public final class MysqlStorageProvider extends JdbcStorageProvider {
     }
 
     @Override
+    protected boolean supportsForUpdate() {
+        return true;
+    }
+
+    @Override
     protected <T> T withMuteConnection(SqlWork<T> work) throws SQLException {
         try (Connection connection = dataSource.getConnection()) {
             return work.run(connection);

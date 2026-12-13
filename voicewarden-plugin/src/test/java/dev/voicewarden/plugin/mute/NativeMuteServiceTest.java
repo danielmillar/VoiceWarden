@@ -2,6 +2,7 @@ package dev.voicewarden.plugin.mute;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
@@ -23,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
@@ -284,7 +286,7 @@ class NativeMuteServiceTest {
         mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "r", "Mod").join();
         assertTrue(mutes.isMuted(steve.getUniqueId()));
         assertFalse(mutes.isVoiceBlocked(steve.getUniqueId()));
-        assertEquals(List.of("apply " + steve.getUniqueId() + " PT5M"), luckPerms.calls);
+        assertEquals(List.of("apply server-1 " + steve.getUniqueId() + " " + START.plus(Duration.ofMinutes(5)) + " [SVC]"), luckPerms.calls);
 
         clock.advance(Duration.ofMinutes(6));
         mutes.sweepExpired();
@@ -298,9 +300,258 @@ class NativeMuteServiceTest {
         NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, true, MutesConfig.Indicator.NONE), luckPerms);
         mutes.mutePlayer(steve.getUniqueId(), "Steve", null, "r", "Mod").join();
         assertTrue(mutes.isVoiceBlocked(steve.getUniqueId()));
-        assertEquals(List.of("apply " + steve.getUniqueId() + " null"), luckPerms.calls);
+        assertEquals(List.of("apply server-1 " + steve.getUniqueId() + " null [SVC]"), luckPerms.calls);
         mutes.unmutePlayer(steve.getUniqueId(), "Mod").join();
         assertEquals("remove " + steve.getUniqueId(), luckPerms.calls.get(1));
+    }
+
+    @Test
+    void togglingEnforcementOrMirroringOnReloadReconcilesActiveMutes() {
+        Player steve = players.join("Steve");
+        RecordingMirror luckPerms = new RecordingMirror(true);
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE), luckPerms);
+        mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(30), "r", "Mod").join();
+        assertTrue(luckPerms.calls.isEmpty());
+
+        mutes.updateConfig(config(MutesConfig.Enforcement.LUCKPERMS, false, MutesConfig.Indicator.NONE));
+        assertFalse(mutes.isVoiceBlocked(steve.getUniqueId()));
+        assertEquals(List.of("apply server-1 " + steve.getUniqueId() + " " + START.plus(Duration.ofMinutes(30)) + " [SVC]"), luckPerms.calls);
+
+        mutes.updateMirrorTargets(Set.of(MuteMirror.Target.PLASMOVOICE));
+        assertEquals("apply server-1 " + steve.getUniqueId() + " " + START.plus(Duration.ofMinutes(30)) + " [PLASMOVOICE]",
+                luckPerms.calls.get(1));
+
+        mutes.updateConfig(config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE));
+        assertTrue(mutes.isVoiceBlocked(steve.getUniqueId()));
+        assertEquals("removeServer server-1 " + steve.getUniqueId(), luckPerms.calls.get(2));
+    }
+
+    @Test
+    void loadActiveMutesReconcilesWithLuckPermsWhenMirroringEnabledAndCleansUpWhenDisabled() {
+        UUID id = UUID.randomUUID();
+        storage.saveMute(new VoiceMuteRecord(id, "Ghost", "r", "Mod", START, null, true, "server-1"));
+        RecordingMirror luckPerms = new RecordingMirror(true);
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.LUCKPERMS, false, MutesConfig.Indicator.NONE), luckPerms);
+        mutes.updateMirrorTargets(Set.of(MuteMirror.Target.PLASMOVOICE));
+
+        assertEquals(1, mutes.loadActiveMutes().join());
+        assertEquals(List.of("apply server-1 " + id + " null [PLASMOVOICE]"), luckPerms.calls);
+
+        RecordingMirror afterRestartMirror = new RecordingMirror(true);
+        NativeMuteService afterRestartNative = service(config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE), afterRestartMirror);
+        assertEquals(1, afterRestartNative.loadActiveMutes().join());
+        assertEquals(List.of("removeServer server-1 " + id), afterRestartMirror.calls);
+
+        afterRestartNative.unmutePlayer(id, "Admin").join();
+        assertEquals("remove " + id, afterRestartMirror.calls.get(1));
+    }
+
+    @Test
+    void reloadReconciliationRefreshesFromSharedStorageInsteadOfResurrectingPardonedMute() {
+        Player steve = players.join("Steve");
+        RecordingMirror luckPerms = new RecordingMirror(true);
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE), luckPerms);
+        mutes.mutePlayer(steve.getUniqueId(), "Steve", null, "local perm", "Admin").join();
+
+        storage.deactivateActiveMutes(steve.getUniqueId());
+        mutes.updateConfig(config(MutesConfig.Enforcement.LUCKPERMS, false, MutesConfig.Indicator.NONE));
+
+        assertFalse(mutes.isMuted(steve.getUniqueId()));
+        assertTrue(luckPerms.calls.isEmpty(), luckPerms.calls.toString());
+    }
+
+    @Test
+    void luckPermsPendingFallbackAndFailureKeepNativeBlockingActive() {
+        Player steve = players.join("Steve");
+        CompletableFuture<MuteMirror.Outcome> pending = new CompletableFuture<>();
+        MuteMirror delayedMirror = new MuteMirror() {
+            @Override
+            public CompletableFuture<Outcome> applyAsync(UUID playerId, String ownerId, @Nullable Instant expiresAt, Set<Target> targets) {
+                return pending;
+            }
+
+            @Override
+            public CompletableFuture<Void> removeAsync(UUID playerId) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public CompletableFuture<Void> removeOwnedByServerAsync(UUID playerId, String ownerId) {
+                return CompletableFuture.completedFuture(null);
+            }
+
+            @Override
+            public boolean isAvailable() {
+                return true;
+            }
+        };
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.LUCKPERMS, false, MutesConfig.Indicator.NONE), delayedMirror);
+        CompletableFuture<VoiceMuteRecord> muteFuture = mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "r", "Mod");
+        assertTrue(mutes.isVoiceBlocked(steve.getUniqueId()));
+
+        pending.complete(MuteMirror.Outcome.FALLBACK_NATIVE);
+        muteFuture.join();
+        assertTrue(mutes.isVoiceBlocked(steve.getUniqueId()));
+
+        RecordingMirror failing = new RecordingMirror(true);
+        failing.failNextApply = true;
+        NativeMuteService mutes2 = service(config(MutesConfig.Enforcement.LUCKPERMS, false, MutesConfig.Indicator.NONE), failing);
+        mutes2.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "r", "Mod").join();
+        assertTrue(mutes2.isVoiceBlocked(steve.getUniqueId()));
+    }
+
+    @Test
+    void queuedAutomaticMuteDoesNotSurviveLaterPardonOrManualMute() {
+        Player steve = players.join("Steve");
+        ManualScheduler deferred = new ManualScheduler().deferAsync();
+        NativeMuteService mutes = new NativeMuteService(
+                config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE),
+                storage, deferred, players, TestMessages.renderer(), events::add, MuteMirror.NONE,
+                new StrikeCountCache((id, since) -> 0, Runnable::run, clock, Duration.ofMinutes(10), Duration.ofSeconds(30)),
+                id -> true, clock, "server-1", Logger.getLogger("test"));
+
+        CompletableFuture<VoiceMuteRecord> autoFuture = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(15), "auto", "VoiceWarden", true, "severe");
+        CompletableFuture<Boolean> pardonFuture = mutes.pardonPlayer(steve.getUniqueId(), "Admin");
+        while (!deferred.pending().isEmpty()) {
+            deferred.runPending();
+        }
+
+        assertNull(autoFuture.join());
+        pardonFuture.join();
+        assertFalse(mutes.isMuted(steve.getUniqueId()));
+        assertTrue(storage.findActiveMute(steve.getUniqueId(), clock.instant()).isEmpty());
+
+        CompletableFuture<VoiceMuteRecord> auto2 = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(30), "auto", "VoiceWarden", true, "severe");
+        CompletableFuture<VoiceMuteRecord> manual = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(2), "manual", "Admin");
+        while (!deferred.pending().isEmpty()) {
+            deferred.runPending();
+        }
+
+        assertNull(auto2.join());
+        assertEquals(START.plus(Duration.ofMinutes(2)), manual.join().expiresAt());
+        assertEquals(START.plus(Duration.ofMinutes(2)), mutes.getActiveMute(steve.getUniqueId()).orElseThrow().expiresAt());
+    }
+
+    @Test
+    void fallbackUnavailableReadOnJoinDoesNotEvictCachedPermanentMute() {
+        Player steve = players.join("Steve");
+        VoiceMuteRecord perm = new VoiceMuteRecord(steve.getUniqueId(), "Steve", "perm", "Admin", START, null, true, "server-1");
+        java.util.concurrent.atomic.AtomicBoolean primaryAvailable = new java.util.concurrent.atomic.AtomicBoolean(true);
+        dev.voicewarden.core.storage.StorageProvider flaky = (dev.voicewarden.core.storage.StorageProvider) java.lang.reflect.Proxy.newProxyInstance(
+                dev.voicewarden.core.storage.StorageProvider.class.getClassLoader(),
+                new Class<?>[] {dev.voicewarden.core.storage.StorageProvider.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("isAvailable")) {
+                        return primaryAvailable.get();
+                    }
+                    if (!primaryAvailable.get() && method.getName().equals("findActiveMute")) {
+                        return java.util.Optional.empty();
+                    }
+                    return method.invoke(storage, args);
+                });
+        storage.saveMute(perm);
+        NativeMuteService mutes = new NativeMuteService(
+                config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.NONE),
+                flaky, scheduler, players, TestMessages.renderer(), events::add, MuteMirror.NONE,
+                new StrikeCountCache((id, since) -> 0, Runnable::run, clock, Duration.ofMinutes(10), Duration.ofSeconds(30)),
+                id -> true, clock, "server-1", Logger.getLogger("test"));
+        assertEquals(1, mutes.loadActiveMutes().join());
+        assertTrue(mutes.isMuted(steve.getUniqueId()));
+
+        primaryAvailable.set(false);
+        mutes.onJoin(steve);
+
+        assertTrue(mutes.isMuted(steve.getUniqueId()));
+        assertTrue(mutes.getActiveMute(steve.getUniqueId()).orElseThrow().isPermanent());
+    }
+
+    @Test
+    void sharedDbExpiryDoesNotDeactivateNewerLongerMuteFromAnotherServer() {
+        Player steve = players.join("Steve");
+        RecordingMirror luckPerms = new RecordingMirror(true);
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, true, MutesConfig.Indicator.NONE), luckPerms);
+        mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "short", "Mod").join();
+        luckPerms.calls.clear();
+
+        VoiceMuteRecord serverBMute = new VoiceMuteRecord(
+                steve.getUniqueId(), "Steve", "extended on server B", "Admin",
+                START.plus(Duration.ofMinutes(2)), START.plus(Duration.ofHours(1)), true, "server-2");
+        storage.deactivateActiveMutes(steve.getUniqueId());
+        storage.saveMute(serverBMute);
+
+        clock.advance(Duration.ofMinutes(5));
+        mutes.sweepExpired();
+
+        assertEquals(serverBMute, storage.findActiveMute(steve.getUniqueId(), clock.instant()).orElseThrow());
+        assertEquals(serverBMute, mutes.getActiveMute(steve.getUniqueId()).orElseThrow());
+        assertEquals(0, unmuteEvents(true));
+        assertTrue(luckPerms.calls.isEmpty(), luckPerms.calls.toString());
+    }
+
+    @Test
+    void onJoinRefreshesStaleLocalCacheFromSharedStorage() {
+        Player steve = players.join("Steve");
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, false, MutesConfig.Indicator.BOSS_BAR), mirror);
+        mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofHours(1), "local", "Mod").join();
+        assertTrue(mutes.isMuted(steve.getUniqueId()));
+
+        storage.deactivateActiveMutes(steve.getUniqueId());
+        mutes.onJoin(steve);
+
+        assertFalse(mutes.isMuted(steve.getUniqueId()));
+        verify(steve).hideBossBar(any(BossBar.class));
+
+        VoiceMuteRecord permOnServerB = new VoiceMuteRecord(
+                steve.getUniqueId(), "Steve", "perm", "Admin", START, null, true, "server-2");
+        storage.saveMute(permOnServerB);
+        mutes.onJoin(steve);
+        assertTrue(mutes.getActiveMute(steve.getUniqueId()).orElseThrow().isPermanent());
+    }
+
+    @Test
+    void automaticMuteDoesNotShortenOrOverwriteStrongerStaffMute() {
+        Player steve = players.join("Steve");
+        RecordingMirror luckPerms = new RecordingMirror(true);
+        NativeMuteService mutes = service(config(MutesConfig.Enforcement.NATIVE, true, MutesConfig.Indicator.NONE), luckPerms);
+
+        VoiceMuteRecord staffPerm = mutes.mutePlayer(steve.getUniqueId(), "Steve", null, "staff perm", "Admin").join();
+        luckPerms.calls.clear();
+        events.clear();
+
+        VoiceMuteRecord autoShort = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "auto", "VoiceWarden", true, "severe").join();
+        assertNull(autoShort);
+        assertEquals(staffPerm, mutes.getActiveMute(steve.getUniqueId()).orElseThrow());
+        assertEquals(staffPerm, storage.findActiveMute(steve.getUniqueId(), clock.instant()).orElseThrow());
+        assertTrue(events.isEmpty());
+        assertTrue(luckPerms.calls.isEmpty());
+
+        mutes.unmutePlayer(steve.getUniqueId(), "Admin").join();
+        VoiceMuteRecord staffShort = mutes.mutePlayer(steve.getUniqueId(), "Steve", Duration.ofMinutes(5), "short", "Admin").join();
+        assertEquals(staffShort, mutes.getActiveMute(steve.getUniqueId()).orElseThrow());
+
+        VoiceMuteRecord autoLonger = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(30), "severe", "VoiceWarden", true, "severe").join();
+        assertEquals(START.plus(Duration.ofMinutes(30)), autoLonger.expiresAt());
+        assertEquals(autoLonger, mutes.getActiveMute(steve.getUniqueId()).orElseThrow());
+    }
+
+    @Test
+    void automaticMuteRespectsStrongerMuteStoredByAnotherServer() {
+        Player steve = players.join("Steve");
+        VoiceMuteRecord serverBPerm = new VoiceMuteRecord(
+                steve.getUniqueId(), "Steve", "network perm", "Admin", START, null, true, "server-2");
+        storage.saveMute(serverBPerm);
+        NativeMuteService mutes = service();
+
+        VoiceMuteRecord auto = mutes.mutePlayer(
+                steve.getUniqueId(), "Steve", Duration.ofMinutes(10), "auto", "VoiceWarden", true, "severe").join();
+        assertNull(auto);
+        assertEquals(serverBPerm, storage.findActiveMute(steve.getUniqueId(), clock.instant()).orElseThrow());
+        assertEquals(serverBPerm, mutes.getActiveMute(steve.getUniqueId()).orElseThrow());
     }
 
     @Test
@@ -378,20 +629,32 @@ class NativeMuteServiceTest {
     static final class RecordingMirror implements MuteMirror {
         final List<String> calls = new ArrayList<>();
         private final boolean available;
+        boolean failNextApply;
+        Outcome nextOutcome = Outcome.ENFORCED;
 
         RecordingMirror(boolean available) {
             this.available = available;
         }
 
         @Override
-        public CompletableFuture<Void> applyAsync(UUID playerId, @Nullable Duration duration) {
-            calls.add("apply " + playerId + " " + duration);
-            return CompletableFuture.completedFuture(null);
+        public CompletableFuture<Outcome> applyAsync(UUID playerId, String ownerId, @Nullable Instant expiresAt, Set<Target> targets) {
+            calls.add("apply " + ownerId + " " + playerId + " " + expiresAt + " " + targets.stream().map(Enum::name).sorted().toList());
+            if (failNextApply) {
+                failNextApply = false;
+                return CompletableFuture.failedFuture(new IllegalStateException("lp unavailable"));
+            }
+            return CompletableFuture.completedFuture(nextOutcome);
         }
 
         @Override
         public CompletableFuture<Void> removeAsync(UUID playerId) {
             calls.add("remove " + playerId);
+            return CompletableFuture.completedFuture(null);
+        }
+
+        @Override
+        public CompletableFuture<Void> removeOwnedByServerAsync(UUID playerId, String ownerId) {
+            calls.add("removeServer " + ownerId + " " + playerId);
             return CompletableFuture.completedFuture(null);
         }
 

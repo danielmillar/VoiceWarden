@@ -170,9 +170,23 @@ public final class ResilientStorageManager implements StorageProvider {
     }
 
     @Override
+    public boolean saveAutomaticMuteIfStronger(VoiceMuteRecord mute, String category, Instant now) {
+        Objects.requireNonNull(mute, "mute");
+        Objects.requireNonNull(now, "now");
+        return write(Boolean.FALSE, p -> p.saveAutomaticMuteIfStronger(mute, category, now));
+    }
+
+    @Override
     public int deactivateActiveMutes(UUID playerId) {
         Objects.requireNonNull(playerId, "playerId");
         return write(0, p -> p.deactivateActiveMutes(playerId));
+    }
+
+    @Override
+    public int deactivateExpiredMutes(UUID playerId, Instant now) {
+        Objects.requireNonNull(playerId, "playerId");
+        Objects.requireNonNull(now, "now");
+        return write(0, p -> p.deactivateExpiredMutes(playerId, now));
     }
 
     @Override
@@ -193,6 +207,11 @@ public final class ResilientStorageManager implements StorageProvider {
     @Override
     public int countMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
         return read(p -> p.countMutesInWindow(playerId, since, networkWide, category));
+    }
+
+    @Override
+    public int countAutomaticMutesInWindow(UUID playerId, Instant since, boolean networkWide, String category) {
+        return read(p -> p.countAutomaticMutesInWindow(playerId, since, networkWide, category));
     }
 
     @Override

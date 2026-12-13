@@ -221,4 +221,49 @@ class SqliteStorageProviderTest {
             assertEquals(1, migrated.countMutesInWindow(player, NOW.minusSeconds(10), true, "mic_spam"));
         }
     }
+
+    @Test
+    void automaticMuteCountExcludesManualStaffMutesAndDeactivateExpiredLeavesNewerMutesActive() {
+        UUID player = UUID.randomUUID();
+        VoiceMuteRecord manual = mute(player, NOW.minusSeconds(30), Duration.ofMinutes(15), "lobby");
+        VoiceMuteRecord autoExpired = mute(player, NOW.minus(Duration.ofMinutes(20)), Duration.ofMinutes(5), "lobby");
+        VoiceMuteRecord autoLong = mute(player, NOW.minusSeconds(10), Duration.ofHours(1), "survival");
+        VoiceMuteRecord perm = mute(player, NOW.minusSeconds(5), null, "survival");
+        storage.saveMute(manual, null);
+        storage.saveMute(autoExpired, "severe");
+        storage.saveMute(autoLong, "mic_spam");
+        storage.saveMute(perm, null);
+
+        assertEquals(4, storage.countMutesInWindow(player, NOW.minus(Duration.ofHours(1)), true, null));
+        assertEquals(2, storage.countAutomaticMutesInWindow(player, NOW.minus(Duration.ofHours(1)), true, null));
+        assertEquals(1, storage.countAutomaticMutesInWindow(player, NOW.minus(Duration.ofHours(1)), false, null));
+        assertEquals(1, storage.countAutomaticMutesInWindow(player, NOW.minus(Duration.ofHours(1)), true, "severe"));
+
+        assertEquals(1, storage.deactivateExpiredMutes(player, NOW));
+        assertEquals(perm, storage.findActiveMute(player, NOW).orElseThrow());
+        assertEquals(3, storage.findAllActiveMutes(NOW).size());
+
+        VoiceMuteRecord autoShorter = mute(player, NOW, Duration.ofMinutes(10), "lobby");
+        assertFalse(storage.saveAutomaticMuteIfStronger(autoShorter, "severe", NOW));
+        assertEquals(perm, storage.findActiveMute(player, NOW).orElseThrow());
+    }
+
+    @Test
+    void saveAutomaticMuteIfStrongerSerializesAcrossConnectionsAndPreservesStrongerMute() {
+        UUID player = UUID.randomUUID();
+        try (SqliteStorageProvider serverB = new SqliteStorageProvider(
+                StorageConfig.sqlite(dataDir.resolve("data"), "survival"))) {
+            VoiceMuteRecord shortMute = mute(player, NOW, Duration.ofMinutes(5), "lobby");
+            assertTrue(storage.saveAutomaticMuteIfStronger(shortMute, "severe", NOW));
+            assertEquals(shortMute, serverB.findActiveMute(player, NOW).orElseThrow());
+
+            VoiceMuteRecord staffPerm = mute(player, NOW.plusSeconds(1), null, "survival");
+            serverB.deactivateActiveMutes(player);
+            serverB.saveMute(staffPerm, null);
+
+            VoiceMuteRecord competingAuto = mute(player, NOW.plusSeconds(2), Duration.ofMinutes(30), "lobby");
+            assertFalse(storage.saveAutomaticMuteIfStronger(competingAuto, "severe", NOW.plusSeconds(2)));
+            assertEquals(staffPerm, storage.findActiveMute(player, NOW.plusSeconds(2)).orElseThrow());
+        }
+    }
 }
