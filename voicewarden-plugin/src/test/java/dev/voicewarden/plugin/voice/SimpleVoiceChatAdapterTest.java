@@ -342,14 +342,58 @@ class SimpleVoiceChatAdapterTest {
     }
 
     @Test
-    void startupRegisteredAdapterReportsUnhookedIfServerLoadPassedWithoutEventRegistration() {
+    void startupRegisteredAdapterReportsUnhookedIfVerifyRunsWithoutEventRegistrationAndRecoversWhenEventsArriveLate() {
         SimpleVoiceChatAdapter adapter = defaultAdapter();
-        adapter.onServerLoad();
+        java.util.concurrent.atomic.AtomicInteger readyCallbacks = new java.util.concurrent.atomic.AtomicInteger();
+        adapter.onHookReady(readyCallbacks::incrementAndGet);
 
+        adapter.onServerLoad();
+        assertTrue(adapter.isActive());
+        assertTrue(adapter.isHooked());
+        assertFalse(adapter.requiresRestartToHook());
+
+        adapter.verifyStartupHook();
         assertFalse(adapter.isActive());
         assertFalse(adapter.isHooked());
         assertTrue(adapter.requiresRestartToHook());
         assertFalse(adapter.canActivateWithoutRestart());
+
+        adapter.registerEvents(mock(EventRegistration.class));
+        assertTrue(adapter.isActive());
+        assertTrue(adapter.isHooked());
+        assertFalse(adapter.requiresRestartToHook());
+        assertTrue(adapter.canActivateWithoutRestart());
+        assertEquals(1, readyCallbacks.get());
+
+        adapter.onMicrophone(microphone(speaker, null, null, false, OPUS));
+        assertEquals(List.of("opus " + speaker + " 4"), sink.calls);
+    }
+
+    @Test
+    void startupRegisteredAdapterStaysActiveWhenEventsArriveAfterServerLoadOnFirstTick() {
+        SimpleVoiceChatAdapter adapter = defaultAdapter();
+        adapter.onServerLoad();
+        adapter.registerEvents(mock(EventRegistration.class));
+        adapter.verifyStartupHook();
+
+        assertTrue(adapter.isActive());
+        assertTrue(adapter.isHooked());
+        assertFalse(adapter.requiresRestartToHook());
+
+        adapter.onMicrophone(microphone(speaker, null, null, false, OPUS));
+        assertEquals(List.of("opus " + speaker + " 4"), sink.calls);
+    }
+
+    @Test
+    void unregisteredAdapterDoesNotReactivateWhenLateEventsArrive() {
+        SimpleVoiceChatAdapter adapter = defaultAdapter();
+        adapter.onServerLoad();
+        adapter.unregister();
+        adapter.registerEvents(mock(EventRegistration.class));
+
+        assertFalse(adapter.isActive());
+        assertFalse(adapter.isHooked());
+        assertTrue(adapter.canActivateWithoutRestart());
     }
 
     @Test

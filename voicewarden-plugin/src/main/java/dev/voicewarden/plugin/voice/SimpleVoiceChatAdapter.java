@@ -38,10 +38,13 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
     private final VoiceAudioSink sink;
     private final Map<UUID, WhisperSample> recentMutedWhispers = new ConcurrentHashMap<>();
     private volatile boolean active;
+    private volatile boolean desiredActive;
     private volatile boolean registeredWithVoicechat;
     private volatile boolean eventsRegistered;
     private volatile boolean serverLoaded;
+    private volatile boolean startupCheckCompleted;
     private volatile boolean restartRequired;
+    private volatile @Nullable Runnable onHookReady;
 
     SimpleVoiceChatAdapter(Server server, VoicePacketPolicy policy, VoiceAudioSink sink) {
         this.server = server;
@@ -59,35 +62,41 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
     }
 
     @Override
-    public void register() {
+    public synchronized void register() {
         if (registeredWithVoicechat) {
-            if (serverLoaded && !eventsRegistered) {
+            if (startupCheckCompleted && !eventsRegistered) {
+                desiredActive = true;
                 active = false;
                 restartRequired = true;
                 return;
             }
+            desiredActive = true;
             restartRequired = false;
             active = true;
             return;
         }
         if (serverLoaded) {
+            desiredActive = false;
             active = false;
             restartRequired = true;
             return;
         }
         BukkitVoicechatService service = server.getServicesManager().load(BukkitVoicechatService.class);
         if (service == null) {
+            desiredActive = false;
             active = false;
             throw new IllegalStateException("Simple Voice Chat is enabled but did not provide BukkitVoicechatService");
         }
         service.registerPlugin(this);
         registeredWithVoicechat = true;
+        desiredActive = true;
         restartRequired = false;
         active = true;
     }
 
     @Override
-    public void unregister() {
+    public synchronized void unregister() {
+        desiredActive = false;
         active = false;
         restartRequired = false;
         recentMutedWhispers.clear();
@@ -95,7 +104,7 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
 
     @Override
     public boolean isHooked() {
-        return active && (!serverLoaded || eventsRegistered);
+        return active && (!startupCheckCompleted || eventsRegistered);
     }
 
     @Override
@@ -105,16 +114,32 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
 
     @Override
     public boolean canActivateWithoutRestart() {
-        return !serverLoaded || eventsRegistered;
+        if (eventsRegistered) {
+            return true;
+        }
+        if (!registeredWithVoicechat) {
+            return !serverLoaded;
+        }
+        return !startupCheckCompleted;
     }
 
     @Override
-    public void onServerLoad() {
+    public synchronized void onServerLoad() {
         serverLoaded = true;
+    }
+
+    @Override
+    public synchronized void verifyStartupHook() {
+        startupCheckCompleted = true;
         if (registeredWithVoicechat && !eventsRegistered) {
             active = false;
             restartRequired = true;
         }
+    }
+
+    @Override
+    public void onHookReady(Runnable callback) {
+        this.onHookReady = callback;
     }
 
     boolean isActive() {
@@ -135,8 +160,17 @@ public final class SimpleVoiceChatAdapter implements VoiceBackendAdapter, Voicec
         registration.registerEvent(EntitySoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(LocationalSoundPacketEvent.class, this::onSound, PRIORITY);
         registration.registerEvent(StaticSoundPacketEvent.class, this::onSound, PRIORITY);
-        eventsRegistered = true;
-        restartRequired = false;
+        synchronized (this) {
+            eventsRegistered = true;
+            restartRequired = false;
+            if (desiredActive) {
+                active = true;
+            }
+        }
+        Runnable callback = onHookReady;
+        if (callback != null) {
+            callback.run();
+        }
     }
 
     void onMicrophone(MicrophonePacketEvent event) {

@@ -111,6 +111,12 @@ public final class VoiceBackendManager implements VoicePacketGate {
         for (VoiceBackendAdapter adapter : created.values()) {
             adapter.onServerLoad();
         }
+    }
+
+    public synchronized void verifyStartupHooks() {
+        for (VoiceBackendAdapter adapter : created.values()) {
+            adapter.verifyStartupHook();
+        }
         var iterator = registered.iterator();
         while (iterator.hasNext()) {
             VoiceBackendAdapter adapter = iterator.next();
@@ -120,6 +126,19 @@ public final class VoiceBackendManager implements VoicePacketGate {
                     pendingRestart.add(adapter.name());
                 }
                 logger.warning(adapter.name() + " did not finish hooking during server startup. Restart the server to activate it.");
+            }
+        }
+    }
+
+    private synchronized void onAdapterHookReady(VoiceBackendAdapter adapter) {
+        if (!created.containsValue(adapter) || !adapter.isHooked()) {
+            return;
+        }
+        boolean wasPending = pendingRestart.remove(adapter.name());
+        if (!registered.contains(adapter)) {
+            registered.add(adapter);
+            if (wasPending) {
+                logger.info("Hooked into " + adapter.name() + " for voice monitoring and mutes.");
             }
         }
     }
@@ -158,6 +177,7 @@ public final class VoiceBackendManager implements VoicePacketGate {
             try {
                 VoiceBackendAdapter adapter = created.computeIfAbsent(backend, kind -> {
                     VoiceBackendAdapter instance = factory.create(kind, policy, sink);
+                    instance.onHookReady(() -> onAdapterHookReady(instance));
                     if (serverLoaded) {
                         instance.onServerLoad();
                     }

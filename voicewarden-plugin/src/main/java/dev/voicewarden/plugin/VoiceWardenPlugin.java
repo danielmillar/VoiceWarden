@@ -102,6 +102,7 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     public static final Duration TRANSCRIPT_PRUNE_PERIOD = Duration.ofMinutes(1);
     public static final long BYPASS_REFRESH_TICKS = 20L * 30;
     public static final Duration OLD_WEBHOOK_CLIENT_GRACE = Duration.ofSeconds(60);
+    public static final Duration STARTUP_HOOK_VERIFY_DELAY = Duration.ofSeconds(2);
 
     private final Object engineLock = new Object();
     private final Object reloadLock = new Object();
@@ -643,6 +644,13 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onServerLoad(ServerLoadEvent event) {
             voice.onServerLoad();
+            scheduler.runAsyncDelayed(() -> scheduler.runGlobal(() -> {
+                if (shuttingDown) {
+                    return;
+                }
+                voice.verifyStartupHooks();
+                mutes.updateMirrorTargets(mirrorTargetsFor(config.voiceBackend(), voice));
+            }), STARTUP_HOOK_VERIFY_DELAY);
         }
 
         @EventHandler(priority = EventPriority.MONITOR)
