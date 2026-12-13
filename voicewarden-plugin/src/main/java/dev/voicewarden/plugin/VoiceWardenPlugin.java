@@ -85,6 +85,7 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.server.ServerLoadEvent;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -310,6 +311,9 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
             if (previous.voiceBackend() != next.voiceBackend()) {
                 scheduler.runGlobal(() -> voice.start(next.voiceBackend()));
             }
+            if (voice.requiresRestartFor(next.voiceBackend())) {
+                notes.add("Simple Voice Chat can only be hooked during server startup. Restart the server to activate it.");
+            }
             voice.refreshBypass(players.onlinePlayers(), scheduler);
 
             if (!nextStorage.equals(storageConfig)) {
@@ -378,6 +382,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     @Override
     public List<String> voiceBackends() {
         return voice.activeBackends();
+    }
+
+    @Override
+    public List<String> pendingRestartVoiceBackends() {
+        return voice.pendingRestartBackends();
     }
 
     @Override
@@ -544,6 +553,11 @@ public final class VoiceWardenPlugin extends JavaPlugin implements AdminRuntime 
     }
 
     private final class PluginListeners implements Listener {
+
+        @EventHandler(priority = EventPriority.MONITOR)
+        public void onServerLoad(ServerLoadEvent event) {
+            voice.onServerLoad();
+        }
 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onJoin(PlayerJoinEvent event) {

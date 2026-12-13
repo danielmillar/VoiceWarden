@@ -55,7 +55,10 @@ public final class VoiceBackendManager implements VoicePacketGate {
     private final VoicePacketPolicy policy;
     private final Map<UUID, Boolean> bypass = new ConcurrentHashMap<>();
     private final List<VoiceBackendAdapter> registered = new ArrayList<>();
+    private final List<String> pendingRestart = new ArrayList<>();
     private final Map<Backend, VoiceBackendAdapter> created = new EnumMap<>(Backend.class);
+    private boolean serverLoaded;
+    private boolean svcPluginEnabled;
     private volatile Set<String> allowedGroups;
 
     public VoiceBackendManager(
@@ -87,8 +90,52 @@ public final class VoiceBackendManager implements VoicePacketGate {
         return registered.stream().map(VoiceBackendAdapter::name).toList();
     }
 
+    public synchronized List<String> pendingRestartBackends() {
+        return List.copyOf(pendingRestart);
+    }
+
+    public synchronized void onServerLoad() {
+        serverLoaded = true;
+        svcPluginEnabled = pluginEnabled.test(Backend.SVC.pluginName());
+        for (VoiceBackendAdapter adapter : created.values()) {
+            adapter.onServerLoad();
+        }
+        var iterator = registered.iterator();
+        while (iterator.hasNext()) {
+            VoiceBackendAdapter adapter = iterator.next();
+            if (!adapter.isHooked()) {
+                iterator.remove();
+                if (adapter.requiresRestartToHook() && !pendingRestart.contains(adapter.name())) {
+                    pendingRestart.add(adapter.name());
+                }
+                logger.warning(adapter.name() + " did not finish hooking during server startup. Restart the server to activate it.");
+            }
+        }
+    }
+
+    public synchronized boolean requiresRestartFor(VoiceWardenConfig.VoiceBackend mode) {
+        if (!serverLoaded) {
+            return false;
+        }
+        for (Backend backend : candidates(mode)) {
+            if (backend == Backend.SVC && !svcPluginEnabled) {
+                continue;
+            }
+            VoiceBackendAdapter existing = created.get(backend);
+            if (existing != null) {
+                if (!existing.canActivateWithoutRestart()) {
+                    return true;
+                }
+            } else if (backend == Backend.SVC) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public synchronized List<String> start(VoiceWardenConfig.VoiceBackend mode) {
         stop();
+        svcPluginEnabled = pluginEnabled.test(Backend.SVC.pluginName());
         for (Backend backend : candidates(mode)) {
             if (!pluginEnabled.test(backend.pluginName())) {
                 if (mode != VoiceWardenConfig.VoiceBackend.AUTO) {
@@ -98,15 +145,26 @@ public final class VoiceBackendManager implements VoicePacketGate {
                 continue;
             }
             try {
-                VoiceBackendAdapter adapter = created.computeIfAbsent(backend, kind -> factory.create(kind, policy, sink));
+                VoiceBackendAdapter adapter = created.computeIfAbsent(backend, kind -> {
+                    VoiceBackendAdapter instance = factory.create(kind, policy, sink);
+                    if (serverLoaded) {
+                        instance.onServerLoad();
+                    }
+                    return instance;
+                });
                 adapter.register();
+                if (adapter.requiresRestartToHook()) {
+                    pendingRestart.add(adapter.name());
+                    logger.warning(adapter.name() + " can only be hooked during server startup. Restart the server to activate it.");
+                    continue;
+                }
                 registered.add(adapter);
                 logger.info("Hooked into " + adapter.name() + " for voice monitoring and mutes.");
             } catch (RuntimeException | LinkageError e) {
                 logger.log(Level.SEVERE, "Could not hook into " + backend.pluginName() + ". Check that a supported version is installed.", e);
             }
         }
-        if (registered.isEmpty() && mode == VoiceWardenConfig.VoiceBackend.AUTO) {
+        if (registered.isEmpty() && pendingRestart.isEmpty() && mode == VoiceWardenConfig.VoiceBackend.AUTO) {
             logger.warning("No voice chat plugin found. Install Simple Voice Chat or PlasmoVoice so VoiceWarden can monitor and mute voice.");
         }
         return activeBackends();
@@ -115,6 +173,7 @@ public final class VoiceBackendManager implements VoicePacketGate {
     public synchronized void stop() {
         forEachQuietly(registered, "unhook from ", VoiceBackendAdapter::unregister);
         registered.clear();
+        pendingRestart.clear();
     }
 
     public synchronized void shutdown() {

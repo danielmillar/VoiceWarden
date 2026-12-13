@@ -45,7 +45,7 @@ public final class VoicePacketPolicy {
         if (isBlockedForMissingConsent(sender)) {
             return Verdict.BLOCK_NO_CONSENT;
         }
-        if (groupName != null && !current.monitorGroups()) {
+        if (groupName != null && !openGroup && !current.monitorGroups()) {
             return Verdict.PASS;
         }
         return monitorVerdict(sender);
@@ -59,6 +59,17 @@ public final class VoicePacketPolicy {
             return Verdict.BLOCK_NO_CONSENT;
         }
         return monitorVerdict(sender);
+    }
+
+    public boolean blocksProximitySend(UUID sender, boolean whispering) {
+        if (isBlockedForMissingConsent(sender)) {
+            return true;
+        }
+        if (!gate.isMuted(sender)) {
+            return false;
+        }
+        MutesConfig.Block block = settings.block();
+        return whispering ? block.whisper() : block.proximity();
     }
 
     public boolean blocksListening(UUID receiver) {

@@ -14,10 +14,17 @@ import de.maxhenkel.voicechat.api.Group;
 import de.maxhenkel.voicechat.api.ServerPlayer;
 import de.maxhenkel.voicechat.api.VoicechatConnection;
 import de.maxhenkel.voicechat.api.events.EntitySoundPacketEvent;
+import de.maxhenkel.voicechat.api.events.EventRegistration;
+import de.maxhenkel.voicechat.api.events.LocationalSoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.MicrophonePacketEvent;
 import de.maxhenkel.voicechat.api.events.PlayerDisconnectedEvent;
+import de.maxhenkel.voicechat.api.events.SoundPacketEvent;
 import de.maxhenkel.voicechat.api.events.StaticSoundPacketEvent;
+import de.maxhenkel.voicechat.api.packets.EntitySoundPacket;
+import de.maxhenkel.voicechat.api.packets.LocationalSoundPacket;
 import de.maxhenkel.voicechat.api.packets.MicrophonePacket;
+import de.maxhenkel.voicechat.api.packets.SoundPacket;
+import de.maxhenkel.voicechat.api.packets.StaticSoundPacket;
 import dev.voicewarden.core.config.MutesConfig;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -188,9 +195,159 @@ class SimpleVoiceChatAdapterTest {
     void groupVoiceIsNotMonitoredWhenMonitorGroupsIsOff() {
         SimpleVoiceChatAdapter adapter = adapter(block(true, true, MutesConfig.GroupBlock.ALL, List.of(), false), false);
         adapter.onMicrophone(microphone(speaker, "Party", Group.Type.NORMAL, false, OPUS));
+        adapter.onMicrophone(microphone(speaker, "Secret", Group.Type.ISOLATED, false, OPUS));
         assertTrue(sink.calls.isEmpty());
         adapter.onMicrophone(microphone(speaker, null, null, false, OPUS));
         assertEquals(1, sink.calls.size());
+    }
+
+    @Test
+    void openGroupVoiceIsStillMonitoredWhenMonitorGroupsIsOff() {
+        SimpleVoiceChatAdapter adapter = adapter(block(true, true, MutesConfig.GroupBlock.ALL, List.of(), false), false);
+        adapter.onMicrophone(microphone(speaker, "Town Square", Group.Type.OPEN, false, OPUS));
+        assertEquals(List.of("opus " + speaker + " 4"), sink.calls);
+    }
+
+    @Test
+    void openGroupAllowsGroupMembersButBlocksProximityDeliveryForMutedSpeaker() {
+        gate.muted.add(speaker);
+        gate.allowedGroups.add("staff help");
+        UUID bystander = UUID.randomUUID();
+        UUID teammate = UUID.randomUUID();
+        SimpleVoiceChatAdapter adapter = adapter(block(true, true, MutesConfig.GroupBlock.ALL, List.of("Staff Help"), false), true);
+
+        MicrophonePacketEvent mic = microphone(speaker, "Staff Help", Group.Type.OPEN, false, OPUS);
+        adapter.onMicrophone(mic);
+        verify(mic, never()).cancel();
+
+        StaticSoundPacketEvent toGroup = soundBetween(StaticSoundPacketEvent.class, speaker, teammate, SoundPacketEvent.SOURCE_GROUP);
+        adapter.onSound(toGroup);
+        verify(toGroup, never()).cancel();
+
+        EntitySoundPacketEvent toBystander = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PROXIMITY, false);
+        adapter.onSound(toBystander);
+        verify(toBystander).cancel();
+
+        LocationalSoundPacketEvent spectatorLocational = soundBetween(
+                LocationalSoundPacketEvent.class, speaker, bystander, SoundPacketEvent.SOURCE_SPECTATOR);
+        adapter.onSound(spectatorLocational);
+        verify(spectatorLocational).cancel();
+
+        StaticSoundPacketEvent spectatorPossession = soundBetween(
+                StaticSoundPacketEvent.class, speaker, bystander, SoundPacketEvent.SOURCE_SPECTATOR);
+        adapter.onSound(spectatorPossession);
+        verify(spectatorPossession).cancel();
+
+        EntitySoundPacketEvent pluginAudio = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PLUGIN, false);
+        adapter.onSound(pluginAudio);
+        verify(pluginAudio, never()).cancel();
+    }
+
+    @Test
+    void openGroupProximityBlockingRespectsSeparateProximityAndWhisperFlags() {
+        gate.muted.add(speaker);
+        UUID bystander = UUID.randomUUID();
+        SimpleVoiceChatAdapter whisperOnlyBlocked = adapter(block(false, true, MutesConfig.GroupBlock.NONE, List.of(), false), true);
+
+        EntitySoundPacketEvent normalProximity = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PROXIMITY, false);
+        EntitySoundPacketEvent whisperProximity = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PROXIMITY, true);
+        whisperOnlyBlocked.onSound(normalProximity);
+        whisperOnlyBlocked.onSound(whisperProximity);
+        verify(normalProximity, never()).cancel();
+        verify(whisperProximity).cancel();
+
+        SimpleVoiceChatAdapter proximityOnlyBlocked = adapter(block(true, false, MutesConfig.GroupBlock.NONE, List.of(), false), true);
+        EntitySoundPacketEvent normal2 = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PROXIMITY, false);
+        EntitySoundPacketEvent whisper2 = entitySoundBetween(speaker, bystander, SoundPacketEvent.SOURCE_PROXIMITY, true);
+        proximityOnlyBlocked.onSound(normal2);
+        proximityOnlyBlocked.onSound(whisper2);
+        verify(normal2).cancel();
+        verify(whisper2, never()).cancel();
+    }
+
+    @Test
+    void spectatorDeliveriesPreserveWhisperPolicyForLocationalAndPossessionPackets() {
+        gate.muted.add(speaker);
+        UUID bystander = UUID.randomUUID();
+        UUID teammate = UUID.randomUUID();
+
+        SimpleVoiceChatAdapter whisperAllowedOnly = adapter(block(true, false, MutesConfig.GroupBlock.NONE, List.of(), false), true);
+        MicrophonePacketEvent whisperMic = microphoneWithSequence(speaker, null, null, true, OPUS, 41L);
+        whisperAllowedOnly.onMicrophone(whisperMic);
+        verify(whisperMic, never()).cancel();
+
+        LocationalSoundPacketEvent allowedSpectatorLocational = spectatorSound(LocationalSoundPacketEvent.class, LocationalSoundPacket.class, speaker, bystander, 41L);
+        StaticSoundPacketEvent allowedSpectatorPossession = spectatorSound(StaticSoundPacketEvent.class, StaticSoundPacket.class, speaker, bystander, 41L);
+        whisperAllowedOnly.onSound(allowedSpectatorLocational);
+        whisperAllowedOnly.onSound(allowedSpectatorPossession);
+        verify(allowedSpectatorLocational, never()).cancel();
+        verify(allowedSpectatorPossession, never()).cancel();
+
+        SimpleVoiceChatAdapter whisperBlockedOnly = adapter(block(false, true, MutesConfig.GroupBlock.NONE, List.of(), false), true);
+        MicrophonePacketEvent openGroupWhisper = microphoneWithSequence(speaker, "Lobby", Group.Type.OPEN, true, OPUS, 42L);
+        whisperBlockedOnly.onMicrophone(openGroupWhisper);
+        verify(openGroupWhisper, never()).cancel();
+
+        StaticSoundPacketEvent toGroup = soundBetween(StaticSoundPacketEvent.class, speaker, teammate, SoundPacketEvent.SOURCE_GROUP);
+        LocationalSoundPacketEvent blockedSpectatorLocational = spectatorSound(LocationalSoundPacketEvent.class, LocationalSoundPacket.class, speaker, bystander, 42L);
+        StaticSoundPacketEvent blockedSpectatorPossession = spectatorSound(StaticSoundPacketEvent.class, StaticSoundPacket.class, speaker, bystander, 42L);
+        whisperBlockedOnly.onSound(toGroup);
+        whisperBlockedOnly.onSound(blockedSpectatorLocational);
+        whisperBlockedOnly.onSound(blockedSpectatorPossession);
+        verify(toGroup, never()).cancel();
+        verify(blockedSpectatorLocational).cancel();
+        verify(blockedSpectatorPossession).cancel();
+
+        PlayerDisconnectedEvent disconnect = mock(PlayerDisconnectedEvent.class);
+        when(disconnect.getPlayerUuid()).thenReturn(speaker);
+        whisperBlockedOnly.onDisconnect(disconnect);
+
+        LocationalSoundPacketEvent afterDisconnect = spectatorSound(LocationalSoundPacketEvent.class, LocationalSoundPacket.class, speaker, bystander, 42L);
+        whisperBlockedOnly.onSound(afterDisconnect);
+        verify(afterDisconnect, never()).cancel();
+    }
+
+    @Test
+    void registeringAfterServerLoadMarksRestartRequiredWithoutPretendingToHook() {
+        VoicePacketPolicy policy = new VoicePacketPolicy(gate,
+                new VoicePacketPolicy.Settings(block(true, true, MutesConfig.GroupBlock.ALL, List.of(), false), true));
+        SimpleVoiceChatAdapter adapter = new SimpleVoiceChatAdapter(server, policy, sink);
+        adapter.onServerLoad();
+        adapter.register();
+
+        verify(voicechat, never()).registerPlugin(adapter);
+        assertFalse(adapter.isActive());
+        assertFalse(adapter.isHooked());
+        assertTrue(adapter.requiresRestartToHook());
+        assertFalse(adapter.canActivateWithoutRestart());
+    }
+
+    @Test
+    void startupRegisteredAdapterCanReactivateAfterServerLoadWhenEventsWereRegistered() {
+        SimpleVoiceChatAdapter adapter = defaultAdapter();
+        adapter.registerEvents(mock(EventRegistration.class));
+        adapter.onServerLoad();
+
+        assertTrue(adapter.isHooked());
+        assertFalse(adapter.requiresRestartToHook());
+        assertTrue(adapter.canActivateWithoutRestart());
+
+        adapter.unregister();
+        adapter.register();
+        assertTrue(adapter.isActive());
+        assertTrue(adapter.isHooked());
+        assertFalse(adapter.requiresRestartToHook());
+    }
+
+    @Test
+    void startupRegisteredAdapterReportsUnhookedIfServerLoadPassedWithoutEventRegistration() {
+        SimpleVoiceChatAdapter adapter = defaultAdapter();
+        adapter.onServerLoad();
+
+        assertFalse(adapter.isActive());
+        assertFalse(adapter.isHooked());
+        assertTrue(adapter.requiresRestartToHook());
+        assertFalse(adapter.canActivateWithoutRestart());
     }
 
     @Test
@@ -309,14 +466,67 @@ class SimpleVoiceChatAdapterTest {
         assertEquals(List.of("left " + speaker), sink.calls);
     }
 
-    private static <T extends de.maxhenkel.voicechat.api.events.PacketEvent<?>> T soundTo(Class<T> type, UUID receiver) {
+    private static <T extends SoundPacketEvent<?>> T soundTo(Class<T> type, UUID receiver) {
         T event = mock(type);
-        VoicechatConnection connection = mock(VoicechatConnection.class);
-        ServerPlayer player = mock(ServerPlayer.class);
-        when(player.getUuid()).thenReturn(receiver);
-        when(connection.getPlayer()).thenReturn(player);
+        VoicechatConnection connection = connection(receiver);
         when(event.getReceiverConnection()).thenReturn(connection);
         return event;
+    }
+
+    private static <T extends SoundPacketEvent<?>> T soundBetween(Class<T> type, UUID sender, UUID receiver, String source) {
+        T event = mock(type);
+        VoicechatConnection senderConnection = connection(sender);
+        VoicechatConnection receiverConnection = connection(receiver);
+        lenient().when(event.getSenderConnection()).thenReturn(senderConnection);
+        lenient().when(event.getReceiverConnection()).thenReturn(receiverConnection);
+        lenient().when(event.getSource()).thenReturn(source);
+        return event;
+    }
+
+    private static EntitySoundPacketEvent entitySoundBetween(UUID sender, UUID receiver, String source, boolean whispering) {
+        EntitySoundPacketEvent event = soundBetween(EntitySoundPacketEvent.class, sender, receiver, source);
+        EntitySoundPacket packet = mock(EntitySoundPacket.class);
+        lenient().when(packet.isWhispering()).thenReturn(whispering);
+        lenient().when(event.getPacket()).thenReturn(packet);
+        return event;
+    }
+
+    private MicrophonePacketEvent microphoneWithSequence(
+            UUID id,
+            @Nullable String groupName,
+            @Nullable Group.Type type,
+            boolean whisper,
+            byte[] opus,
+            long sequenceNumber) {
+        MicrophonePacketEvent event = microphone(id, groupName, type, whisper, opus);
+        MicrophonePacket packet = event.getPacket();
+        StaticSoundPacket built = mock(StaticSoundPacket.class);
+        lenient().when(built.getSequenceNumber()).thenReturn(sequenceNumber);
+        StaticSoundPacket.Builder<?> builder = mock(StaticSoundPacket.Builder.class);
+        lenient().when(builder.build()).thenReturn(built);
+        lenient().doReturn(builder).when(packet).staticSoundPacketBuilder();
+        return event;
+    }
+
+    private static <P extends SoundPacket, E extends SoundPacketEvent<P>> E spectatorSound(
+            Class<E> eventType,
+            Class<P> packetType,
+            UUID sender,
+            UUID receiver,
+            long sequenceNumber) {
+        E event = soundBetween(eventType, sender, receiver, SoundPacketEvent.SOURCE_SPECTATOR);
+        P packet = mock(packetType);
+        lenient().when(packet.getSequenceNumber()).thenReturn(sequenceNumber);
+        lenient().when(event.getPacket()).thenReturn(packet);
+        return event;
+    }
+
+    private static VoicechatConnection connection(UUID playerId) {
+        VoicechatConnection connection = mock(VoicechatConnection.class);
+        ServerPlayer player = mock(ServerPlayer.class);
+        lenient().when(player.getUuid()).thenReturn(playerId);
+        lenient().when(connection.getPlayer()).thenReturn(player);
+        return connection;
     }
 
     static final class FakeGate implements VoicePacketGate {

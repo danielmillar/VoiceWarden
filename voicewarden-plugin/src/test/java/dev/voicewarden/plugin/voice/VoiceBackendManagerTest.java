@@ -120,6 +120,97 @@ class VoiceBackendManagerTest {
         assertEquals(List.of(id), unconsentedNotices);
     }
 
+    @Test
+    void switchingToSvcAfterServerLoadRequiresRestartAndDoesNotClaimActive() {
+        VoiceBackendManager manager = manager(Set.of("voicechat", "PlasmoVoice"), List.of());
+        made.put(VoiceBackendManager.Backend.SVC, new StartupOnlySvcAdapter());
+
+        assertEquals(List.of("PLASMOVOICE"), manager.start(VoiceBackend.PLASMOVOICE));
+        manager.onServerLoad();
+
+        assertTrue(manager.requiresRestartFor(VoiceBackend.SVC));
+        assertTrue(manager.requiresRestartFor(VoiceBackend.AUTO));
+        assertFalse(manager.requiresRestartFor(VoiceBackend.PLASMOVOICE));
+
+        assertEquals(List.of(), manager.start(VoiceBackend.SVC));
+        assertEquals(List.of("SVC"), manager.pendingRestartBackends());
+
+        assertEquals(List.of("PLASMOVOICE"), manager.start(VoiceBackend.AUTO));
+        assertEquals(List.of("SVC"), manager.pendingRestartBackends());
+
+        assertEquals(List.of("PLASMOVOICE"), manager.start(VoiceBackend.PLASMOVOICE));
+        assertEquals(List.of(), manager.pendingRestartBackends());
+    }
+
+    @Test
+    void unhookedStartupAdapterIsDemotedOnServerLoad() {
+        VoiceBackendManager manager = manager(Set.of("voicechat"), List.of());
+        StartupOnlySvcAdapter svc = new StartupOnlySvcAdapter();
+        made.put(VoiceBackendManager.Backend.SVC, svc);
+
+        assertEquals(List.of("SVC"), manager.start(VoiceBackend.SVC));
+        manager.onServerLoad();
+
+        assertEquals(List.of(), manager.activeBackends());
+        assertEquals(List.of("SVC"), manager.pendingRestartBackends());
+        assertTrue(manager.requiresRestartFor(VoiceBackend.SVC));
+    }
+
+    @Test
+    void hookedStartupSvcCanToggleBackAndForthAfterServerLoad() {
+        VoiceBackendManager manager = manager(Set.of("voicechat", "PlasmoVoice"), List.of());
+        StartupOnlySvcAdapter svc = new StartupOnlySvcAdapter();
+        made.put(VoiceBackendManager.Backend.SVC, svc);
+
+        assertEquals(List.of("SVC"), manager.start(VoiceBackend.SVC));
+        svc.eventsRegistered = true;
+        manager.onServerLoad();
+
+        assertEquals(List.of("SVC"), manager.activeBackends());
+        assertEquals(List.of(), manager.pendingRestartBackends());
+        assertFalse(manager.requiresRestartFor(VoiceBackend.SVC));
+
+        assertEquals(List.of("PLASMOVOICE"), manager.start(VoiceBackend.PLASMOVOICE));
+        assertFalse(manager.requiresRestartFor(VoiceBackend.SVC));
+        assertEquals(List.of("SVC"), manager.start(VoiceBackend.SVC));
+        assertEquals(List.of(), manager.pendingRestartBackends());
+    }
+
+    @Test
+    void requiresRestartForUsesCachedPluginStateWithoutCallingPluginManager() {
+        List<String> lookups = new ArrayList<>();
+        ConsentView consent = new ConsentView() {
+            @Override
+            public boolean isMonitoringAllowed(UUID playerId) {
+                return true;
+            }
+
+            @Override
+            public String placeholderStatus(UUID playerId) {
+                return "accepted";
+            }
+
+            @Override
+            public void onUnconsentedSpeakAttempt(UUID playerId) {
+            }
+        };
+        MutesConfig.Block block = new MutesConfig.Block(true, true, MutesConfig.GroupBlock.ALL, List.of(), false);
+        VoiceBackendManager manager = new VoiceBackendManager(mutes, consent, new SimpleVoiceChatAdapterTest.RecordingSink(),
+                new VoicePacketPolicy.Settings(block, true), name -> {
+                    lookups.add(name);
+                    return Set.of("voicechat", "PlasmoVoice").contains(name);
+                }, (backend, policy, s) -> made.computeIfAbsent(backend, FakeAdapter::new), Logger.getLogger("test"));
+
+        manager.start(VoiceBackend.PLASMOVOICE);
+        manager.onServerLoad();
+        lookups.clear();
+
+        assertTrue(manager.requiresRestartFor(VoiceBackend.SVC));
+        assertTrue(manager.requiresRestartFor(VoiceBackend.AUTO));
+        assertFalse(manager.requiresRestartFor(VoiceBackend.PLASMOVOICE));
+        assertTrue(lookups.isEmpty(), lookups.toString());
+    }
+
     static class FakeAdapter implements VoiceBackendAdapter {
         final VoiceBackendManager.Backend backend;
         boolean active;
@@ -149,6 +240,57 @@ class VoiceBackendManagerTest {
         @Override
         public void close() {
             closed = true;
+        }
+    }
+
+    static final class StartupOnlySvcAdapter extends FakeAdapter {
+        boolean serverLoaded;
+        boolean eventsRegistered;
+        boolean restartRequired;
+
+        StartupOnlySvcAdapter() {
+            super(VoiceBackendManager.Backend.SVC);
+        }
+
+        @Override
+        public void register() {
+            if (serverLoaded && !eventsRegistered) {
+                active = false;
+                restartRequired = true;
+                return;
+            }
+            restartRequired = false;
+            super.register();
+        }
+
+        @Override
+        public void unregister() {
+            super.unregister();
+            restartRequired = false;
+        }
+
+        @Override
+        public boolean isHooked() {
+            return active && (!serverLoaded || eventsRegistered);
+        }
+
+        @Override
+        public boolean requiresRestartToHook() {
+            return restartRequired;
+        }
+
+        @Override
+        public boolean canActivateWithoutRestart() {
+            return !serverLoaded || eventsRegistered;
+        }
+
+        @Override
+        public void onServerLoad() {
+            serverLoaded = true;
+            if (registrations > 0 && !eventsRegistered) {
+                active = false;
+                restartRequired = true;
+            }
         }
     }
 }

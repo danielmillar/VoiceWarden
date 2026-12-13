@@ -56,6 +56,10 @@ public interface AdminRuntime {
 
     List<String> voiceBackends();
 
+    default List<String> pendingRestartVoiceBackends() {
+        return List.of();
+    }
+
     RuleMatcher rules();
 
     Duration defaultMuteDuration();
