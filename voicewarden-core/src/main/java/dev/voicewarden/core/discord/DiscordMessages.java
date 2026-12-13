@@ -433,7 +433,7 @@ public final class DiscordMessages {
     private static int actionAccentColor(VoiceAction action) {
         return switch (action) {
             case MUTE -> COLOR_MUTE;
-            case WARN -> COLOR_WARN;
+            case COMMAND, WARN -> COLOR_WARN;
             case REPORT -> COLOR_FLAG;
         };
     }

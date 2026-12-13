@@ -102,16 +102,18 @@ public final class ModerationEngine {
         boolean escalation = admission.kind() == StrikeTracker.AdmissionKind.ESCALATION;
         boolean reportOnly = settings.isReportOnly(severity);
         boolean priorRecordedStrike = escalation
-                && admission.prior().map(prior -> !settings.isReportOnly(prior.severity())).orElse(false);
+                && admission.prior().map(UtteranceVerdict::strikeRecorded).orElse(false);
         boolean recordStrike = !reportOnly && !priorRecordedStrike;
         List<String> words = detection.matchedWords();
         int strikes;
         if (escalation) {
             int existingStrikes = tracker.strikesInWindow(playerId, now);
-            Optional<VoiceAction> previous = admission.prior().flatMap(UtteranceVerdict::action);
-            Optional<VoiceAction> candidate = settings.actionFor(severity, recordStrike ? existingStrikes + 1 : existingStrikes);
-            if (rank(candidate) <= rank(previous)) {
-                tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.confirmed(severity, previous), now);
+            UtteranceVerdict prior = admission.prior().orElseThrow();
+            Optional<VoiceAction> previous = prior.action();
+            Optional<EscalationStep> candidateStep = settings.stepFor(severity, recordStrike ? existingStrikes + 1 : existingStrikes);
+            if (!escalatesOver(prior, candidateStep)) {
+                tracker.remember(playerId, detection.utteranceId(),
+                        UtteranceVerdict.confirmed(severity, previous, prior.step(), prior.strikeRecorded()), now);
                 return ModerationDecision.duplicate(detection, severity, existingStrikes);
             }
             strikes = recordStrike
@@ -124,10 +126,12 @@ public final class ModerationEngine {
         }
         Optional<EscalationStep> step = settings.stepFor(severity, strikes);
         Optional<VoiceAction> action = step.map(EscalationStep::action);
-        tracker.remember(playerId, detection.utteranceId(), UtteranceVerdict.confirmed(severity, action), now);
+        tracker.remember(playerId, detection.utteranceId(),
+                UtteranceVerdict.confirmed(severity, action, step, priorRecordedStrike || recordStrike), now);
 
         ViolationCategory category = ViolationCategory.of(severity);
-        CustomCommandPlan plan = commands.plan(playerId, detection.playerName(), words, detection.transcript(), action, !escalation);
+        CustomCommandPlan plan = commands.plan(
+                playerId, detection.playerName(), words, detection.keywordTranscript(), detection.transcript(), action, !escalation);
         if (step.isPresent() && step.get().isCommand()) {
             String expanded = CustomCommandPlanner.interpolate(
                     step.get().commandTemplate().orElseThrow(),
@@ -184,8 +188,30 @@ public final class ModerationEngine {
                 && !(plan.profanityCommandsRan() && !toggles.builtinOnProfanityCommand());
     }
 
+    private static boolean escalatesOver(UtteranceVerdict prior, Optional<EscalationStep> candidateStep) {
+        Optional<VoiceAction> candidateAction = candidateStep.map(EscalationStep::action);
+        int candidateRank = rank(candidateAction);
+        int previousRank = rank(prior.action());
+        if (candidateRank > previousRank) {
+            return true;
+        }
+        if (candidateRank == previousRank
+                && candidateAction.orElse(null) == VoiceAction.COMMAND
+                && candidateStep.isPresent()) {
+            Optional<String> previousCommand = prior.step().flatMap(EscalationStep::commandTemplate);
+            Optional<String> candidateCommand = candidateStep.get().commandTemplate();
+            return previousCommand.isEmpty() || !previousCommand.equals(candidateCommand);
+        }
+        return false;
+    }
+
     private static int rank(Optional<VoiceAction> action) {
-        return action.map(value -> value.ordinal() + 1).orElse(0);
+        return action.map(value -> switch (value) {
+            case REPORT -> 1;
+            case WARN -> 2;
+            case COMMAND -> 3;
+            case MUTE -> 4;
+        }).orElse(0);
     }
 
     private ReentrantLock lockFor(UUID playerId) {

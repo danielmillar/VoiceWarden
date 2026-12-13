@@ -37,6 +37,7 @@ import dev.voicewarden.core.moderation.MatchedWord;
 import dev.voicewarden.core.moderation.ModerationDecision;
 import dev.voicewarden.core.moderation.ModerationEngine;
 import dev.voicewarden.core.moderation.MuteLadderSettings;
+import dev.voicewarden.core.moderation.TranscriptAlignment;
 import dev.voicewarden.core.moderation.ViolationCategory;
 import dev.voicewarden.core.moderation.TranscriptBuffer;
 import dev.voicewarden.core.moderation.TranscriptEntry;
@@ -56,6 +57,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Deque;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -257,8 +259,11 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             UtteranceKey key,
             String playerName,
             String transcript,
+            @Nullable String verifiedTranscript,
             DetectionPhase phase,
             List<MatchedWord> matches,
+            Map<String, String> matchTexts,
+            Map<String, String> matchSources,
             short[] pcm,
             Instant detectedAt) {
 
@@ -267,11 +272,18 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         }
 
         Hit withMatches(List<MatchedWord> updated) {
-            return new Hit(key, playerName, transcript, phase, List.copyOf(updated), pcm, detectedAt);
+            return new Hit(key, playerName, transcript, verifiedTranscript, phase, List.copyOf(updated),
+                    matchTexts, matchSources, pcm, detectedAt);
+        }
+
+        Hit withVerification(List<MatchedWord> updated, String verifierText) {
+            return new Hit(key, playerName, transcript, verifierText, phase, List.copyOf(updated),
+                    matchTexts, matchSources, pcm, detectedAt);
         }
 
         Hit withPcm(short[] audio) {
-            return new Hit(key, playerName, transcript, phase, matches, audio, detectedAt);
+            return new Hit(key, playerName, transcript, verifiedTranscript, phase, matches,
+                    matchTexts, matchSources, audio, detectedAt);
         }
     }
 
@@ -525,7 +537,6 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         }
         UtteranceKey key = new UtteranceKey(result.playerId(), result.utteranceId());
         if (result.isVerificationResult()) {
-            notifyDebug(result, WordlistMatchResult.EMPTY);
             scheduler.runAsync(() -> resolveVerification(key, result));
             return;
         }
@@ -547,14 +558,23 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             return;
         }
         short[] snapshot = audioFor(key);
-        if (!claim(key, match.matchedWords(), phase)) {
+        List<MatchedWord> allMatches = toMatches(match);
+        Map<String, String> matchTexts = toMatchTexts(result.text(), match);
+        Map<String, String> matchSources = toMatchSources(match);
+        Set<String> claimed = claim(key, match.matchedWords(), phase);
+        if (claimed.isEmpty()) {
             if (phase == DetectionPhase.FINAL) {
-                Hit backup = new Hit(key, nameOf(result.playerId()), result.text(), phase, toMatches(match), snapshot, now);
+                Hit backup = new Hit(key, nameOf(result.playerId()), result.text(), null, phase,
+                        allMatches, matchTexts, matchSources, snapshot, now);
                 attachFinalBackup(backup);
             }
             return;
         }
-        Hit hit = new Hit(key, nameOf(result.playerId()), result.text(), phase, toMatches(match), snapshot, now);
+        List<MatchedWord> toProcess = phase == DetectionPhase.FINAL && claimed.size() < allMatches.size()
+                ? allMatches.stream().filter(word -> claimed.contains(word.word())).toList()
+                : allMatches;
+        Hit hit = new Hit(key, nameOf(result.playerId()), result.text(), null, phase,
+                toProcess.isEmpty() ? allMatches : toProcess, matchTexts, matchSources, snapshot, now);
         scheduler.runAsync(() -> handleHit(hit));
     }
 
@@ -763,24 +783,21 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         Map<String, String> values = alertValuesFor(event, category, playerName, action);
         alertStaff(category.alertKey, values);
         logger.info(messages.plain(category.alertKey, values).replaceAll("\\s+", " ").trim());
-        if (step.isCommand()) {
-            runConsoleCommand(CustomCommandPlanner.interpolate(
+        switch (action) {
+            case REPORT -> {
+            }
+            case WARN -> tellPlayer(playerId, category.warningKey, Map.of("player", playerName));
+            case COMMAND -> runConsoleCommand(CustomCommandPlanner.interpolate(
                     step.commandTemplate().orElseThrow(), playerName, "", "",
                     category.muteReason, violationCategory.configKey()));
-        } else {
-            switch (action) {
-                case REPORT -> {
+            case MUTE -> {
+                if (hitNumber >= cfg.escalationSteps().size()) {
+                    audioSpamHits.remove(playerId);
                 }
-                case WARN -> tellPlayer(playerId, category.warningKey, Map.of("player", playerName));
-                case MUTE -> {
-                    if (hitNumber >= cfg.escalationSteps().size()) {
-                        audioSpamHits.remove(playerId);
-                    }
-                    lastAudioAction.remove(playerId);
-                    Duration duration = resolveAudioMuteDuration(step, violationCategory, playerId, current);
-                    autoMute(playerId, playerName, duration, category.muteReason, violationCategory.configKey(),
-                            "", event.pcm16k(), current, List.of());
-                }
+                lastAudioAction.remove(playerId);
+                Duration duration = resolveAudioMuteDuration(step, violationCategory, playerId, current);
+                autoMute(playerId, playerName, duration, category.muteReason, violationCategory.configKey(),
+                        "", event.pcm16k(), current, List.of());
             }
         }
         if (cfg.notifyDiscord()) {
@@ -854,24 +871,32 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         return Math.round(Math.clamp(ratio, 0.0, 1.0) * 100) + "%";
     }
 
-    private boolean claim(UtteranceKey key, List<String> words, DetectionPhase phase) {
-        AtomicBoolean fresh = new AtomicBoolean();
+    private Set<String> claim(UtteranceKey key, List<String> words, DetectionPhase phase) {
+        Set<String> fresh = new LinkedHashSet<>();
         handled.update(key, ignored -> new LinkedHashSet<>(), seen -> {
             Set<String> next = new LinkedHashSet<>(seen);
-            fresh.set(next.addAll(words));
+            for (String word : words) {
+                if (next.add(word)) {
+                    fresh.add(word);
+                }
+            }
             return next;
         });
         if (phase == DetectionPhase.FINAL) {
             Set<String> retry = retryOnFinal.remove(key);
-            if (retry != null && words.stream().anyMatch(retry::contains)) {
-                return true;
+            if (retry != null) {
+                for (String word : words) {
+                    if (retry.contains(word)) {
+                        fresh.add(word);
+                    }
+                }
             }
         }
-        return fresh.get();
+        return fresh;
     }
 
     private void attachFinalBackup(Hit backup) {
-        boolean dispatchNow = false;
+        Hit dispatchNow = null;
         synchronized (pending) {
             Pending inFlight = pending.get(backup.key());
             if (inFlight != null && inFlight.hit.phase() == DetectionPhase.LIVE) {
@@ -879,12 +904,18 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 return;
             }
             Set<String> retry = retryOnFinal.remove(backup.key());
-            if (retry != null && backup.words().stream().anyMatch(retry::contains)) {
-                dispatchNow = true;
+            if (retry != null) {
+                List<MatchedWord> remaining = backup.matches().stream()
+                        .filter(match -> retry.contains(match.word()))
+                        .toList();
+                if (!remaining.isEmpty()) {
+                    dispatchNow = backup.withMatches(remaining);
+                }
             }
         }
-        if (dispatchNow) {
-            scheduler.runAsync(() -> handleHit(backup));
+        if (dispatchNow != null) {
+            Hit ready = dispatchNow;
+            scheduler.runAsync(() -> handleHit(ready));
         }
     }
 
@@ -926,7 +957,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             }
             if (removed != null) {
                 settleUnverifiable(resolvedHit);
-                followUp(removed, false);
+                followUp(removed, Set.copyOf(resolvedHit.words()));
             }
         }
     }
@@ -948,21 +979,44 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         if (resolved == null) {
             return;
         }
-        boolean confirmed;
-        if (result.confirmationState() == ConfirmationState.CONFIRMED) {
-            confirmed = true;
-            adjudicate(resolved.hit, ConfirmationState.CONFIRMED);
+        List<MatchedWord> corroborated = corroboratedMatches(resolved.hit, result.text());
+        ConfirmationState effectiveState = corroborated.isEmpty()
+                ? ConfirmationState.UNCONFIRMED
+                : ConfirmationState.CONFIRMED;
+        notifyVerifyDebug(result, effectiveState);
+        Set<String> rejectedWords = unconfirmedWords(resolved.hit.matches(), corroborated);
+        if (!corroborated.isEmpty()) {
+            if (!rejectedWords.isEmpty() && resolved.hit.phase() == DetectionPhase.LIVE) {
+                rememberRetryOnFinal(resolved.hit.key(), rejectedWords);
+            }
+            adjudicate(resolved.hit.withVerification(corroborated, result.text()), ConfirmationState.CONFIRMED);
         } else {
-            List<MatchedWord> corroborated = corroboratedMatches(resolved.hit, result.text());
-            if (!corroborated.isEmpty()) {
-                confirmed = true;
-                adjudicate(resolved.hit.withMatches(corroborated), ConfirmationState.CONFIRMED);
-            } else {
-                confirmed = false;
-                settleUnverifiable(resolved.hit);
+            settleUnverifiable(resolved.hit);
+        }
+        followUp(resolved, rejectedWords);
+    }
+
+    private static Set<String> unconfirmedWords(List<MatchedWord> primary, List<MatchedWord> corroborated) {
+        Map<String, FlagSeverity> confirmedSeverity = new HashMap<>();
+        for (MatchedWord match : corroborated) {
+            confirmedSeverity.merge(match.word(), match.severity(), FlagSeverity::highest);
+        }
+        Set<String> rejected = new LinkedHashSet<>();
+        for (MatchedWord match : primary) {
+            FlagSeverity confirmed = confirmedSeverity.get(match.word());
+            if (confirmed == null || !confirmed.isAtLeast(match.severity())) {
+                rejected.add(match.word());
             }
         }
-        followUp(resolved, confirmed);
+        return rejected;
+    }
+
+    private void rememberRetryOnFinal(UtteranceKey key, Collection<String> words) {
+        retryOnFinal.update(key, ignored -> new LinkedHashSet<>(), existing -> {
+            Set<String> next = new LinkedHashSet<>(existing);
+            next.addAll(words);
+            return next;
+        });
     }
 
     private List<MatchedWord> corroboratedMatches(Hit hit, String verifierText) {
@@ -970,34 +1024,64 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
             return List.of();
         }
         WordlistMatchResult verified = wordlist.match(verifierText);
-        if (!verified.hasMatches()) {
-            return List.of();
-        }
-        Set<String> verifiedWords = new LinkedHashSet<>();
-        for (String word : verified.matchedWords()) {
-            verifiedWords.add(word.toLowerCase(Locale.ROOT));
+        Map<String, FlagSeverity> verifiedSeverities = new LinkedHashMap<>();
+        for (WordMatch match : verified.matches()) {
+            verifiedSeverities.merge(match.word().toLowerCase(Locale.ROOT), match.severity(), FlagSeverity::highest);
         }
         List<MatchedWord> corroborated = new ArrayList<>();
         for (MatchedWord match : hit.matches()) {
             String primaryWord = match.word().toLowerCase(Locale.ROOT);
-            if (verifiedWords.contains(primaryWord) || matchesVariant(primaryWord, verifiedWords)) {
+            FlagSeverity exactSeverity = verifiedSeverities.get(primaryWord);
+            if (exactSeverity != null && exactSeverity.isAtLeast(match.severity())) {
                 corroborated.add(match);
+                continue;
+            }
+            FlagSeverity variantSeverity = bestVariantSeverity(primaryWord, verifiedSeverities);
+            if (variantSeverity != null && variantSeverity.isAtLeast(match.severity())) {
+                corroborated.add(match);
+                continue;
+            }
+            String primaryText = hit.matchTexts().getOrDefault(match.word(), match.word());
+            String source = hit.matchSources().getOrDefault(match.word(), "");
+            Optional<TranscriptAlignment.AlignedSpan> span = TranscriptAlignment.findAlignedSpan(primaryText, verifierText)
+                    .or(() -> primaryText.equals(match.word())
+                            ? Optional.empty()
+                            : TranscriptAlignment.findAlignedSpan(match.word(), verifierText));
+            if (span.isPresent() && !wordlist.isSuppressed(verifierText, source, span.get().startIndex(), span.get().endIndex())) {
+                corroborated.add(match);
+                continue;
+            }
+            FlagSeverity downgraded = higherSeverity(exactSeverity, variantSeverity);
+            if (downgraded != null) {
+                corroborated.add(new MatchedWord(match.word(), downgraded));
             }
         }
         return corroborated;
     }
 
-    private static boolean matchesVariant(String primaryWord, Set<String> verifiedWords) {
+    private static @Nullable FlagSeverity bestVariantSeverity(
+            String primaryWord, Map<String, FlagSeverity> verifiedSeverities) {
         String primaryStem = nonRhoticStem(primaryWord);
         if (primaryStem == null) {
-            return false;
+            return null;
         }
-        for (String verifiedWord : verifiedWords) {
-            if (primaryStem.equals(nonRhoticStem(verifiedWord))) {
-                return true;
+        FlagSeverity best = null;
+        for (Map.Entry<String, FlagSeverity> entry : verifiedSeverities.entrySet()) {
+            if (primaryStem.equals(nonRhoticStem(entry.getKey()))) {
+                best = higherSeverity(best, entry.getValue());
             }
         }
-        return false;
+        return best;
+    }
+
+    private static @Nullable FlagSeverity higherSeverity(@Nullable FlagSeverity first, @Nullable FlagSeverity second) {
+        if (first == null) {
+            return second;
+        }
+        if (second == null) {
+            return first;
+        }
+        return FlagSeverity.highest(first, second);
     }
 
     private static @Nullable String nonRhoticStem(String word) {
@@ -1015,13 +1099,21 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         return stem.length() >= 4 ? stem : null;
     }
 
-    private void followUp(Pending resolved, boolean confirmed) {
+    private void followUp(Pending resolved, Set<String> rejectedWords) {
         Hit next;
         synchronized (pending) {
             Hit parked = resolved.parked;
-            Hit backup = confirmed ? null : resolved.finalBackup;
+            Hit backup = null;
+            if (!rejectedWords.isEmpty() && resolved.finalBackup != null) {
+                List<MatchedWord> remaining = resolved.finalBackup.matches().stream()
+                        .filter(match -> rejectedWords.contains(match.word()))
+                        .toList();
+                if (!remaining.isEmpty()) {
+                    backup = resolved.finalBackup.withMatches(remaining);
+                    retryOnFinal.remove(backup.key());
+                }
+            }
             if (backup != null) {
-                retryOnFinal.remove(backup.key());
                 next = parked == null ? backup : merge(backup, parked);
             } else {
                 next = parked;
@@ -1057,11 +1149,7 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
 
     private void settleUnverifiable(Hit hit) {
         if (hit.phase() == DetectionPhase.LIVE) {
-            retryOnFinal.update(hit.key(), ignored -> new LinkedHashSet<>(), words -> {
-                Set<String> next = new LinkedHashSet<>(words);
-                next.addAll(hit.words());
-                return next;
-            });
+            rememberRetryOnFinal(hit.key(), hit.words());
         }
         adjudicate(hit, ConfirmationState.UNCONFIRMED);
     }
@@ -1079,12 +1167,18 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
                 ? DetectionPhase.FINAL : DetectionPhase.LIVE;
         short[] audio = second.pcm().length >= first.pcm().length ? second.pcm() : first.pcm();
         Instant detectedAt = first.detectedAt().isBefore(second.detectedAt()) ? first.detectedAt() : second.detectedAt();
-        return new Hit(second.key(), second.playerName(), transcript, phase, List.copyOf(words.values()), audio, detectedAt);
+        Map<String, String> matchTexts = new LinkedHashMap<>(first.matchTexts());
+        matchTexts.putAll(second.matchTexts());
+        Map<String, String> matchSources = new LinkedHashMap<>(first.matchSources());
+        matchSources.putAll(second.matchSources());
+        return new Hit(second.key(), second.playerName(), transcript, null, phase, List.copyOf(words.values()),
+                Map.copyOf(matchTexts), Map.copyOf(matchSources), audio, detectedAt);
     }
 
     private void adjudicate(Hit hit, ConfirmationState state) {
+        String keywordTranscript = hit.verifiedTranscript() != null ? hit.verifiedTranscript() : hit.transcript();
         Detection detection = new Detection(hit.key().playerId(), hit.playerName(), Long.toString(hit.key().utteranceId()),
-                hit.phase(), hit.transcript(), hit.matches(), state);
+                hit.phase(), hit.transcript(), keywordTranscript, hit.matches(), state);
         flagCount.incrementAndGet();
         Optional<Player> online = players.online(hit.key().playerId());
         if (online.isEmpty()) {
@@ -1297,15 +1391,19 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
     }
 
     private void notifyDebug(IpcMessage.TranscriptResult result, WordlistMatchResult match) {
-        String kind = result.isVerificationResult()
-                ? "verify " + result.confirmationState().name().toLowerCase(Locale.ROOT)
-                : (result.isFinal() ? "final" : "live");
-        String template = !result.isVerificationResult() ? DEBUG_TEMPLATE
-                : (result.confirmationState() == ConfirmationState.CONFIRMED
-                        ? DEBUG_VERIFY_CONFIRMED_TEMPLATE : DEBUG_VERIFY_UNCONFIRMED_TEMPLATE);
-        sendDebug(result.playerId(), template, kind + " " + result.latencyMs() + "ms",
+        String kind = result.isFinal() ? "final" : "live";
+        sendDebug(result.playerId(), DEBUG_TEMPLATE, kind + " " + result.latencyMs() + "ms",
                 result.text().isBlank() ? "(silence)" : result.text(),
                 match.hasMatches() ? "matched: " + String.join(", ", match.matchedWords()) : "");
+    }
+
+    private void notifyVerifyDebug(IpcMessage.TranscriptResult result, ConfirmationState effectiveState) {
+        String kind = "verify " + effectiveState.name().toLowerCase(Locale.ROOT);
+        String template = effectiveState == ConfirmationState.CONFIRMED
+                ? DEBUG_VERIFY_CONFIRMED_TEMPLATE
+                : DEBUG_VERIFY_UNCONFIRMED_TEMPLATE;
+        sendDebug(result.playerId(), template, kind + " " + result.latencyMs() + "ms",
+                result.text().isBlank() ? "(silence)" : result.text(), "");
     }
 
     private void notifyTagDebug(IpcMessage.AudioTagResult result) {
@@ -1341,12 +1439,29 @@ public final class VoiceModerationPipeline implements AudioEventSink, EngineResu
         return players.nameOf(playerId).orElse(playerId.toString());
     }
 
-    private static List<MatchedWord> toMatches(WordlistMatchResult match) {
-        Map<String, MatchedWord> words = new LinkedHashMap<>();
+    private static Map<String, WordMatch> strongestByWord(WordlistMatchResult match) {
+        Map<String, WordMatch> best = new LinkedHashMap<>();
         for (WordMatch hit : match.matches()) {
-            words.merge(hit.word(), new MatchedWord(hit.word(), hit.severity()),
-                    (a, b) -> a.severity().isAtLeast(b.severity()) ? a : b);
+            best.merge(hit.word(), hit, (a, b) -> a.severity().isAtLeast(b.severity()) ? a : b);
         }
-        return List.copyOf(words.values());
+        return best;
+    }
+
+    private static Map<String, String> toMatchTexts(String transcript, WordlistMatchResult match) {
+        Map<String, String> texts = new LinkedHashMap<>();
+        strongestByWord(match).forEach((word, hit) -> texts.put(word, transcript.substring(hit.startIndex(), hit.endIndex())));
+        return Map.copyOf(texts);
+    }
+
+    private static Map<String, String> toMatchSources(WordlistMatchResult match) {
+        Map<String, String> sources = new LinkedHashMap<>();
+        strongestByWord(match).forEach((word, hit) -> sources.put(word, hit.language()));
+        return Map.copyOf(sources);
+    }
+
+    private static List<MatchedWord> toMatches(WordlistMatchResult match) {
+        List<MatchedWord> words = new ArrayList<>();
+        strongestByWord(match).forEach((word, hit) -> words.add(new MatchedWord(word, hit.severity())));
+        return List.copyOf(words);
     }
 }

@@ -58,37 +58,51 @@ public final class RulesParser {
             loaded = new Yaml(new SafeConstructor(new LoaderOptions())).load(yamlContent);
         } catch (YAMLException e) {
             String message = e.getMessage() == null ? "parse error" : e.getMessage().lines().findFirst().orElse("parse error");
-            return new ParsedRules(List.of(), List.of(), List.of("could not be read as YAML (" + message + ")"));
+            return ParsedRules.failed("could not be read as YAML (" + message + ")");
         }
         if (loaded == null) {
-            return ParsedRules.EMPTY;
+            return hasNonCommentContent(yamlContent)
+                    ? ParsedRules.failed("root of rules.yml must be a YAML mapping")
+                    : ParsedRules.EMPTY;
         }
         if (!(loaded instanceof Map<?, ?> root)) {
-            return new ParsedRules(List.of(), List.of(), List.of("root of rules.yml must be a YAML mapping"));
+            return ParsedRules.failed("root of rules.yml must be a YAML mapping");
         }
         List<String> allowlist = readStringList(root.get("allowlist"), "allowlist", warnings);
         List<RuleDefinition> rules = new ArrayList<>();
-        Object rawRules = root.get("rules");
-        if (rawRules instanceof Map<?, ?> rulesMap) {
-            for (Map.Entry<?, ?> entry : rulesMap.entrySet()) {
-                String id = String.valueOf(entry.getKey()).strip();
-                if (id.isEmpty()) {
-                    warnings.add("rules: skipping rule with blank id");
-                    continue;
+        if (root.containsKey("rules")) {
+            Object rawRules = root.get("rules");
+            if (rawRules instanceof Map<?, ?> rulesMap) {
+                for (Map.Entry<?, ?> entry : rulesMap.entrySet()) {
+                    String id = String.valueOf(entry.getKey()).strip();
+                    if (id.isEmpty()) {
+                        warnings.add("rules: skipping rule with blank id");
+                        continue;
+                    }
+                    if (!(entry.getValue() instanceof Map<?, ?> ruleMap)) {
+                        warnings.add("rules." + id + ": expected a mapping; skipping rule");
+                        continue;
+                    }
+                    RuleDefinition rule = parseRule(id, ruleMap, warnings);
+                    if (rule != null) {
+                        rules.add(rule);
+                    }
                 }
-                if (!(entry.getValue() instanceof Map<?, ?> ruleMap)) {
-                    warnings.add("rules." + id + ": expected a mapping; skipping rule");
-                    continue;
-                }
-                RuleDefinition rule = parseRule(id, ruleMap, warnings);
-                if (rule != null) {
-                    rules.add(rule);
-                }
+            } else {
+                return ParsedRules.failed("rules: expected a mapping of rule definitions (use 'rules: {}' for no rules)");
             }
-        } else if (rawRules != null) {
-            warnings.add("rules: expected a mapping of rule definitions");
         }
-        return new ParsedRules(allowlist, rules, warnings);
+        return new ParsedRules(allowlist, rules, warnings, false);
+    }
+
+    private static boolean hasNonCommentContent(String yamlContent) {
+        for (String line : yamlContent.lines().toList()) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty() && !trimmed.startsWith("#")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static RuleDefinition parseRule(String id, Map<?, ?> map, List<String> warnings) {

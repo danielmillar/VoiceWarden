@@ -33,7 +33,17 @@ public final class PluginFiles {
             MessagesConfig messages,
             RuleMatcher wordlist,
             List<String> warnings,
-            List<String> notices) {
+            List<String> notices,
+            Optional<String> fatalWarning) {
+
+        public Loaded(
+                VoiceWardenConfig config,
+                MessagesConfig messages,
+                RuleMatcher wordlist,
+                List<String> warnings,
+                List<String> notices) {
+            this(config, messages, wordlist, warnings, notices, Optional.empty());
+        }
 
         public Loaded {
             Objects.requireNonNull(config, "config");
@@ -41,10 +51,14 @@ public final class PluginFiles {
             Objects.requireNonNull(wordlist, "wordlist");
             warnings = List.copyOf(warnings);
             notices = List.copyOf(notices);
+            Objects.requireNonNull(fatalWarning, "fatalWarning");
         }
 
         public Optional<String> unreadableFile() {
-            return warnings.stream().filter(warning -> warning.endsWith(DEFAULTS_MARKER)).findFirst();
+            Optional<String> configOrMessages = warnings.stream()
+                    .filter(warning -> warning.endsWith(DEFAULTS_MARKER))
+                    .findFirst();
+            return configOrMessages.isPresent() ? configOrMessages : fatalWarning;
         }
     }
 
@@ -68,8 +82,11 @@ public final class PluginFiles {
         parsed.warnings().forEach(warning -> warnings.add(WORDLIST_FILE + ": " + warning));
         ParsedRules parsedRules = RulesParser.parse(Files.readString(rulesFile, StandardCharsets.UTF_8));
         parsedRules.warnings().forEach(warning -> warnings.add(RULES_FILE + ": " + warning));
+        Optional<String> fatalWarning = parsedRules.parseFailed()
+                ? Optional.of(RULES_FILE + ": " + parsedRules.warnings().stream().findFirst().orElse("parse failed"))
+                : Optional.empty();
         RuleMatcher matcher = RuleMatcher.compile(parsed, wordlistConfig, parsedRules);
-        return new Loaded(config.value(), messages.value(), matcher, warnings, notices);
+        return new Loaded(config.value(), messages.value(), matcher, warnings, notices, fatalWarning);
     }
 
     private static Path ensureDefault(Path dataFolder, String rel, String content, List<String> notices) throws IOException {

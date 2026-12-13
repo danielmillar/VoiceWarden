@@ -15,6 +15,7 @@ public final class MigrationContext {
     private final int indentStep;
     private final Set<String> touchedPaths = new LinkedHashSet<>();
     private final List<String> notes = new ArrayList<>();
+    private String failureReason;
     private boolean modified;
 
     MigrationContext(YamlOutline outline, Map<?, ?> parsedTree, int indentStep) {
@@ -137,6 +138,16 @@ public final class MigrationContext {
         if (message != null && !message.isBlank()) {
             notes.add(message.strip());
         }
+    }
+
+    public void fail(String reason) {
+        if (reason != null && !reason.isBlank()) {
+            this.failureReason = reason.strip();
+        }
+    }
+
+    Optional<String> failureReason() {
+        return Optional.ofNullable(failureReason);
     }
 
     boolean isModified() {

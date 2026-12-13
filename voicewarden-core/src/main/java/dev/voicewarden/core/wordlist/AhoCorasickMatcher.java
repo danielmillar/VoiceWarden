@@ -155,6 +155,30 @@ public final class AhoCorasickMatcher {
         return WordlistMatchResult.of(flagged);
     }
 
+    public boolean isSpanAllowed(String text, int start, int end) {
+        if (text == null || text.isEmpty() || allowPatterns == 0 || start < 0 || end <= start || end > text.length()) {
+            return false;
+        }
+        TextNormalizer.Normalized normalized = TextNormalizer.normalizeText(text, caseSensitive);
+        int state = ROOT;
+        for (int i = 0; i < normalized.length(); i++) {
+            state = step(state, normalized.chars()[i]);
+            int output = words[state] != null ? state : outputLinks[state];
+            while (output != NONE) {
+                if (allowed[output]) {
+                    int allowStart = normalized.starts()[i - depths[output] + 1];
+                    int allowEnd = normalized.ends()[i];
+                    if (allowStart <= start && allowEnd >= end
+                            && (partialMatch || WordBoundaries.isWholeWord(text, allowStart, allowEnd))) {
+                        return true;
+                    }
+                }
+                output = outputLinks[output];
+            }
+        }
+        return false;
+    }
+
     private static List<WordMatch> suppressAllowed(List<WordMatch> flagged, SpanList allowSpans) {
         allowSpans.sortByStart();
         List<WordMatch> kept = new ArrayList<>(flagged.size());

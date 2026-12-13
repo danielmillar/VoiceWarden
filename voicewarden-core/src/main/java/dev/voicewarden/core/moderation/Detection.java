@@ -13,8 +13,20 @@ public record Detection(
         String utteranceId,
         DetectionPhase phase,
         String transcript,
+        String keywordTranscript,
         List<MatchedWord> matches,
         ConfirmationState confirmation) {
+
+    public Detection(
+            UUID playerId,
+            String playerName,
+            String utteranceId,
+            DetectionPhase phase,
+            String transcript,
+            List<MatchedWord> matches,
+            ConfirmationState confirmation) {
+        this(playerId, playerName, utteranceId, phase, transcript, transcript, matches, confirmation);
+    }
 
     public Detection {
         Objects.requireNonNull(playerId, "playerId");
@@ -22,6 +34,7 @@ public record Detection(
         Objects.requireNonNull(utteranceId, "utteranceId");
         Objects.requireNonNull(phase, "phase");
         Objects.requireNonNull(transcript, "transcript");
+        Objects.requireNonNull(keywordTranscript, "keywordTranscript");
         matches = List.copyOf(matches);
         Objects.requireNonNull(confirmation, "confirmation");
     }

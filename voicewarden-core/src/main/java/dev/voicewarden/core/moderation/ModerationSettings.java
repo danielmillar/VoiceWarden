@@ -54,6 +54,6 @@ public record ModerationSettings(
 
     public boolean isReportOnly(FlagSeverity severity) {
         List<EscalationStep> ladder = escalationSteps.get(severity);
-        return !ladder.isEmpty() && ladder.stream().allMatch(step -> step.action() == VoiceAction.REPORT && !step.isCommand());
+        return !ladder.isEmpty() && ladder.stream().allMatch(step -> step.action() == VoiceAction.REPORT);
     }
 }

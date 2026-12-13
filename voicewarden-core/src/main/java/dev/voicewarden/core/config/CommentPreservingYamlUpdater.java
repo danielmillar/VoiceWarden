@@ -64,6 +64,9 @@ public final class CommentPreservingYamlUpdater {
 
         Indentation indentation = new Indentation(indentStep(userOutline.entries), indentStep(templateOutline.entries));
         MigrationOutcome migration = runMigrations(userOutline, templateOutline, user, indentation.user());
+        if (migration.failureReason().isPresent()) {
+            return YamlUpdateResult.skipped(user, migration.failureReason().get());
+        }
 
         List<String> added = new ArrayList<>();
         mergeLevel(userOutline.entries, templateOutline.entries, -1, "", added, true, indentation);
@@ -312,8 +315,8 @@ public final class CommentPreservingYamlUpdater {
         }
     }
 
-    private record MigrationOutcome(boolean modified, Set<String> touchedPaths, List<String> notes) {
-        static final MigrationOutcome NONE = new MigrationOutcome(false, Set.of(), List.of());
+    private record MigrationOutcome(boolean modified, Set<String> touchedPaths, List<String> notes, Optional<String> failureReason) {
+        static final MigrationOutcome NONE = new MigrationOutcome(false, Set.of(), List.of(), Optional.empty());
     }
 
     private MigrationOutcome runMigrations(YamlOutline userOutline, YamlOutline templateOutline, String userText, int userIndentStep) {
@@ -339,6 +342,9 @@ public final class CommentPreservingYamlUpdater {
                 }
                 int notesBefore = context.notes().size();
                 migration.migrate(context);
+                if (context.failureReason().isPresent()) {
+                    return new MigrationOutcome(false, Set.of(), List.of(), context.failureReason());
+                }
                 if (context.isModified()) {
                     needsRefresh = true;
                     if (context.notes().size() == notesBefore) {
@@ -348,7 +354,7 @@ public final class CommentPreservingYamlUpdater {
                 currentVersion = migration.toVersion();
             }
         }
-        return new MigrationOutcome(context.isModified(), context.touchedPaths(), context.notes());
+        return new MigrationOutcome(context.isModified(), context.touchedPaths(), context.notes(), Optional.empty());
     }
 
     private int versionNumber(YamlOutline outline) {

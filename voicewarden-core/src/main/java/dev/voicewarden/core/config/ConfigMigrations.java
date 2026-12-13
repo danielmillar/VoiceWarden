@@ -79,10 +79,17 @@ public final class ConfigMigrations {
             String overridePath = "mute_ladder.overrides." + target.categoryKey();
             if (customized && !context.has(overridePath)) {
                 String quoted = "\"" + raw.get().replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-                context.insertBlock("mute_ladder.overrides", target.categoryKey(), List.of(
+                boolean inserted = context.insertBlock("mute_ladder.overrides", target.categoryKey(), List.of(
                         target.categoryKey() + ":",
+                        "  enabled: true",
                         "  tiers:",
-                        "    1: " + quoted));
+                        "    1: " + quoted,
+                        "  max_tier_duration: \"permanent\""));
+                if (!inserted) {
+                    context.fail("cannot migrate custom " + target.path() + " (" + raw.get()
+                            + ") into " + overridePath + "; convert mute_ladder.overrides to block YAML");
+                    return;
+                }
                 context.remove(target.path());
                 context.note("moved custom " + target.path() + " (" + raw.get() + ") to " + overridePath);
             } else {

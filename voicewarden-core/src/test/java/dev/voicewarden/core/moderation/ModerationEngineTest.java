@@ -500,6 +500,108 @@ class ModerationEngineTest {
         assertEquals(Optional.empty(), perm.muteDuration());
 
         ModerationDecision cmd = engine.evaluate(confirmed("c1", DetectionPhase.FINAL, mild("damn")), NOW.plusSeconds(2));
+        assertEquals(Optional.of(VoiceAction.COMMAND), cmd.action());
         assertEquals(List.of("kick Steve mild"), cmd.commandPlan().commands());
+    }
+
+    @Test
+    void commandEscalationStepRanksAboveWarnEscalatesToMuteAndSkipsProfanityCommands() {
+        CustomCommandSettings commands = new CustomCommandSettings(
+                Map.of(), List.of("mute-cmd {player}"), List.of("profanity-cmd {player}"), true, true, true);
+        ModerationSettings settings = new ModerationSettings(
+                2,
+                Duration.ofMinutes(10),
+                true,
+                Map.of(
+                        FlagSeverity.MILD, List.of(EscalationStep.report()),
+                        FlagSeverity.MODERATE, List.of(EscalationStep.warn()),
+                        FlagSeverity.SEVERE, List.of(EscalationStep.command("ban {player} {category}"))),
+                "", true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, commands, persistence);
+
+        ModerationDecision liveWarn = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, moderate("crap")), NOW);
+        assertEquals(Optional.of(VoiceAction.WARN), liveWarn.action());
+        assertEquals(List.of("profanity-cmd Steve"), liveWarn.commandPlan().commands());
+
+        ModerationDecision escalatedCmd = engine.evaluate(
+                confirmed("u1", DetectionPhase.FINAL, moderate("crap"), severe("slur")), NOW.plusSeconds(1));
+        assertEquals(ModerationDecision.Outcome.ACTED, escalatedCmd.outcome());
+        assertEquals(Optional.of(VoiceAction.COMMAND), escalatedCmd.action());
+        assertFalse(escalatedCmd.strikeRecorded());
+        assertEquals(List.of("ban Steve severe"), escalatedCmd.commandPlan().commands());
+
+        ModerationDecision standaloneCmd = engine.evaluate(confirmed("u2", DetectionPhase.FINAL, severe("slur")), NOW.plusSeconds(2));
+        assertEquals(Optional.of(VoiceAction.COMMAND), standaloneCmd.action());
+        assertEquals(List.of("ban Steve severe"), standaloneCmd.commandPlan().commands());
+        assertFalse(standaloneCmd.commandPlan().profanityCommandsRan());
+    }
+
+    @Test
+    void distinctCommandStepsEscalateMidUtteranceAndCommandEscalatesToMute() {
+        ModerationSettings distinctCommands = new ModerationSettings(
+                2,
+                Duration.ofMinutes(10),
+                true,
+                Map.of(
+                        FlagSeverity.MILD, List.of(EscalationStep.command("warn {player}")),
+                        FlagSeverity.MODERATE, List.of(EscalationStep.command("kick {player}")),
+                        FlagSeverity.SEVERE, List.of(EscalationStep.mute())),
+                "", true, true, true);
+        ModerationEngine engine = ModerationEngine.create(distinctCommands, PLAN_LADDER, CustomCommandSettings.none(), persistence);
+
+        ModerationDecision mildCmd = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, mild("damn")), NOW);
+        assertEquals(Optional.of(VoiceAction.COMMAND), mildCmd.action());
+        assertEquals(List.of("warn Steve"), mildCmd.commandPlan().commands());
+
+        ModerationDecision moderateCmd = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, mild("damn"), moderate("crap")), NOW);
+        assertEquals(ModerationDecision.Outcome.ACTED, moderateCmd.outcome());
+        assertEquals(List.of("kick Steve"), moderateCmd.commandPlan().commands());
+
+        ModerationDecision severeMute = engine.evaluate(confirmed("u1", DetectionPhase.FINAL, severe("slur")), NOW);
+        assertEquals(ModerationDecision.Outcome.ACTED, severeMute.outcome());
+        assertEquals(Optional.of(VoiceAction.MUTE), severeMute.action());
+        assertTrue(severeMute.mute());
+
+        ModerationSettings sameCommand = new ModerationSettings(
+                2,
+                Duration.ofMinutes(10),
+                true,
+                Map.of(
+                        FlagSeverity.MODERATE, List.of(EscalationStep.command("kick {player}")),
+                        FlagSeverity.SEVERE, List.of(EscalationStep.command("kick {player}"))),
+                "", true, true, true);
+        ModerationEngine dupEngine = ModerationEngine.create(
+                sameCommand, PLAN_LADDER, CustomCommandSettings.none(), new InMemoryStrikePersistence());
+        assertTrue(dupEngine.evaluate(confirmed("u2", DetectionPhase.LIVE, moderate("crap")), NOW).acted());
+        assertEquals(ModerationDecision.Outcome.DUPLICATE,
+                dupEngine.evaluate(confirmed("u2", DetectionPhase.FINAL, severe("slur")), NOW).outcome());
+    }
+
+    @Test
+    void threeStageEscalationAcrossReportOnlyMiddleTierRecordsAtMostOneStrike() {
+        ModerationSettings settings = new ModerationSettings(
+                2,
+                Duration.ofMinutes(10),
+                true,
+                Map.of(
+                        FlagSeverity.MILD, List.of(EscalationStep.command("warn {player}")),
+                        FlagSeverity.MODERATE, List.of(EscalationStep.report()),
+                        FlagSeverity.SEVERE, List.of(EscalationStep.command("ban {player}"))),
+                "", true, true, true);
+        ModerationEngine engine = ModerationEngine.create(settings, PLAN_LADDER, CustomCommandSettings.none(), persistence);
+
+        ModerationDecision mild = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, mild("damn")), NOW);
+        assertTrue(mild.strikeRecorded());
+        assertEquals(1, mild.strikeCount());
+
+        ModerationDecision moderateDup = engine.evaluate(confirmed("u1", DetectionPhase.LIVE, moderate("crap")), NOW);
+        assertEquals(ModerationDecision.Outcome.DUPLICATE, moderateDup.outcome());
+
+        ModerationDecision severe = engine.evaluate(confirmed("u1", DetectionPhase.FINAL, severe("slur")), NOW);
+        assertEquals(ModerationDecision.Outcome.ACTED, severe.outcome());
+        assertFalse(severe.strikeRecorded());
+        assertEquals(1, severe.strikeCount());
+        assertEquals(List.of("ban Steve"), severe.commandPlan().commands());
+        assertEquals(1, persistence.countRecentStrikes(PLAYER, NOW.minusSeconds(1)));
     }
 }

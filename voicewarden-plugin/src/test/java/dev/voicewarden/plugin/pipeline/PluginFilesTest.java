@@ -73,4 +73,34 @@ class PluginFilesTest {
         assertTrue(loaded.warnings().stream().anyMatch(warning -> warning.startsWith(PluginFiles.RULES_FILE + ": rules.bad.regex")));
         assertTrue(loaded.unreadableFile().isEmpty());
     }
+
+    @Test
+    void malformedRulesYamlIsReportedSoReloadKeepsPreviousRules(@TempDir Path data) throws IOException {
+        PluginFiles.load(data);
+        Path rulesFile = data.resolve(PluginFiles.RULES_FILE);
+
+        Files.writeString(rulesFile, "rules: [unclosed\n", StandardCharsets.UTF_8);
+        PluginFiles.Loaded brokenSyntax = PluginFiles.load(data);
+        assertTrue(brokenSyntax.unreadableFile().isPresent(), "warnings were " + brokenSyntax.warnings());
+        assertTrue(brokenSyntax.unreadableFile().get().contains(PluginFiles.RULES_FILE));
+
+        Files.writeString(rulesFile, "- not a mapping\n", StandardCharsets.UTF_8);
+        PluginFiles.Loaded nonMapRoot = PluginFiles.load(data);
+        assertTrue(nonMapRoot.unreadableFile().isPresent());
+        assertTrue(nonMapRoot.unreadableFile().get().contains(PluginFiles.RULES_FILE));
+
+        Files.writeString(rulesFile, "rules:\n  - not-a-map\n", StandardCharsets.UTF_8);
+        PluginFiles.Loaded nonMapRules = PluginFiles.load(data);
+        assertTrue(nonMapRules.unreadableFile().isPresent());
+        assertTrue(nonMapRules.unreadableFile().get().contains(PluginFiles.RULES_FILE));
+
+        Files.writeString(rulesFile, "rules:\n", StandardCharsets.UTF_8);
+        PluginFiles.Loaded nullRules = PluginFiles.load(data);
+        assertTrue(nullRules.unreadableFile().isPresent());
+        assertTrue(nullRules.unreadableFile().get().contains(PluginFiles.RULES_FILE));
+
+        Files.writeString(rulesFile, "rules: {}\n", StandardCharsets.UTF_8);
+        PluginFiles.Loaded explicitlyEmpty = PluginFiles.load(data);
+        assertTrue(explicitlyEmpty.unreadableFile().isEmpty());
+    }
 }
