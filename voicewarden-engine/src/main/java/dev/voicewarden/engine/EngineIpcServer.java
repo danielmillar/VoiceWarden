@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,6 +23,7 @@ public final class EngineIpcServer implements AutoCloseable {
     public static final int EXIT_STARTUP_FAILED = 2;
     public static final Duration SEND_TIMEOUT = Duration.ofSeconds(5);
     public static final Duration DEFAULT_IDLE_STREAM_TIMEOUT = Duration.ofSeconds(60);
+    public static final Duration DEFAULT_PARENT_CHECK_INTERVAL = Duration.ofSeconds(1);
 
     private static final Logger LOG = LoggerFactory.getLogger(EngineIpcServer.class);
 
@@ -30,10 +32,12 @@ public final class EngineIpcServer implements AutoCloseable {
     private final int workers;
     private final int maxQueuedPerLane;
     private final Duration idleStreamTimeout;
+    private final BooleanSupplier parentAlive;
     private final long startedNanos = System.nanoTime();
     private final AtomicLong sessionIds = new AtomicLong();
     private final AtomicReference<ActiveConnection> current = new AtomicReference<>();
     private final AtomicBoolean shutdownRequested = new AtomicBoolean();
+    private final AtomicBoolean parentExited = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong droppedBeforeReady = new AtomicLong();
     private final ScheduledExecutorService janitor;
@@ -50,13 +54,28 @@ public final class EngineIpcServer implements AutoCloseable {
             int workers,
             int maxQueuedPerLane,
             Duration idleStreamTimeout) {
+        this(channel, profileName, workers, maxQueuedPerLane, idleStreamTimeout, () -> true, DEFAULT_PARENT_CHECK_INTERVAL);
+    }
+
+    public EngineIpcServer(
+            IpcServerChannel channel,
+            String profileName,
+            int workers,
+            int maxQueuedPerLane,
+            Duration idleStreamTimeout,
+            BooleanSupplier parentAlive,
+            Duration parentCheckInterval) {
         this.channel = Objects.requireNonNull(channel, "channel");
         this.profileName = Objects.requireNonNull(profileName, "profileName");
         this.workers = workers;
         this.maxQueuedPerLane = maxQueuedPerLane;
         this.idleStreamTimeout = Objects.requireNonNull(idleStreamTimeout, "idleStreamTimeout");
+        this.parentAlive = Objects.requireNonNull(parentAlive, "parentAlive");
+        Objects.requireNonNull(parentCheckInterval, "parentCheckInterval");
         this.janitor = Executors.newSingleThreadScheduledExecutor(
                 Thread.ofPlatform().name("voicewarden-engine-janitor").daemon().factory());
+        long checkMs = Math.max(50L, parentCheckInterval.toMillis());
+        this.janitor.scheduleWithFixedDelay(this::checkParentAlive, checkMs, checkMs, TimeUnit.MILLISECONDS);
     }
 
     public synchronized boolean attachEngine(SpeechRecognizerEngine recognizer) {
@@ -82,6 +101,13 @@ public final class EngineIpcServer implements AutoCloseable {
         stopAccepting();
     }
 
+    public void onParentExited(String reason) {
+        if (parentExited.compareAndSet(false, true)) {
+            LOG.info("Shutting down orphaned engine: {}", reason);
+            stopAccepting();
+        }
+    }
+
     public boolean isReady() {
         return scheduler != null && !closed.get();
     }
@@ -92,6 +118,10 @@ public final class EngineIpcServer implements AutoCloseable {
 
     public int run() {
         while (!shutdownRequested.get() && channel.isOpen()) {
+            if (!parentAlive.getAsBoolean()) {
+                onParentExited("parent process is no longer alive");
+                break;
+            }
             IpcConnection connection;
             try {
                 connection = channel.accept();
@@ -119,6 +149,10 @@ public final class EngineIpcServer implements AutoCloseable {
                 if (active != null) {
                     active.purgeAll();
                 }
+            }
+            if (!shutdownRequested.get() && !parentAlive.getAsBoolean()) {
+                onParentExited("parent process is no longer alive after supervisor disconnect");
+                break;
             }
         }
         return startupFailure != null ? EXIT_STARTUP_FAILED : EXIT_OK;
@@ -231,6 +265,12 @@ public final class EngineIpcServer implements AutoCloseable {
         } catch (IOException e) {
             LOG.warn("Could not send {} to the supervisor: {}", message.type(), e.getMessage());
             connection.close();
+        }
+    }
+
+    private void checkParentAlive() {
+        if (!shutdownRequested.get() && !closed.get() && !parentAlive.getAsBoolean()) {
+            onParentExited("parent process exited");
         }
     }
 

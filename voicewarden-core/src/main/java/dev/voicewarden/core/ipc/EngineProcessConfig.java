@@ -58,6 +58,8 @@ public record EngineProcessConfig(
     public static final String ARG_PROFILE = "--profile";
     public static final String ARG_MODELS_DIR = "--models-dir";
     public static final String ARG_THREADS = "--threads";
+    public static final String ARG_PARENT_PID = "--parent-pid";
+    public static final String PARENT_PID_ENV_VAR = "VOICEWARDEN_PARENT_PID";
 
     private static final List<Path> NICE_CANDIDATES = List.of(Path.of("/usr/bin/nice"), Path.of("/bin/nice"));
 

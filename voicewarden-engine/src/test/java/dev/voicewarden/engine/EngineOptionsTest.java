@@ -5,10 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.voicewarden.core.ipc.EngineProcessConfig;
+import dev.voicewarden.core.ipc.IpcAuthToken;
 import dev.voicewarden.core.ipc.IpcEndpoint;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class EngineOptionsTest {
 
@@ -95,6 +99,49 @@ class EngineOptionsTest {
                 () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--threads", "0"}));
         assertThrows(IllegalArgumentException.class,
                 () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--profile"}));
+    }
+
+    @Test
+    void parsesParentPidFromFlagOrEnvironmentAndRejectsInvalidValues() {
+        EngineOptions fromFlag = EngineOptions.parse(new String[] {"--ipc-port", "1", "--parent-pid", "4242"});
+        assertEquals(4242L, fromFlag.parentPid());
+        assertEquals(4242L, VoiceWardenEngineMain.resolveParentPid(fromFlag, Map.of(EngineProcessConfig.PARENT_PID_ENV_VAR, "9999")));
+
+        EngineOptions fromEnv = EngineOptions.parse(new String[] {"--ipc-port", "1"});
+        assertEquals(0L, fromEnv.parentPid());
+        assertEquals(9999L, VoiceWardenEngineMain.resolveParentPid(fromEnv, Map.of(EngineProcessConfig.PARENT_PID_ENV_VAR, "9999")));
+        assertEquals(0L, VoiceWardenEngineMain.resolveParentPid(fromEnv, Map.of()));
+        assertTrue(EngineOptions.USAGE.contains(EngineProcessConfig.ARG_PARENT_PID));
+
+        assertThrows(IllegalArgumentException.class,
+                () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--parent-pid", "0"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--parent-pid", "-5"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--parent-pid", "abc"}));
+        assertThrows(IllegalArgumentException.class,
+                () -> EngineOptions.parse(new String[] {"--ipc-port", "1", "--parent-pid"}));
+        assertEquals(VoiceWardenEngineMain.EXIT_CONFIG, VoiceWardenEngineMain.run(
+                new String[] {"--ipc-port", "0"},
+                Map.of(IpcAuthToken.ENV_VAR, IpcAuthToken.generate().toHex(),
+                        EngineProcessConfig.PARENT_PID_ENV_VAR, "not-a-pid")));
+    }
+
+    @Test
+    void mainExitsCleanlyWithoutBindingSocketWhenParentPidIsAlreadyDead(@TempDir Path tempDir) throws Exception {
+        String java = EngineProcessConfig.currentJavaExecutable().toString();
+        Process exited = new ProcessBuilder(java, "-version").start();
+        assertEquals(0, exited.waitFor());
+        long deadPid = exited.pid();
+        assertTrue(ProcessHandle.of(deadPid).map(handle -> !handle.isAlive()).orElse(true));
+
+        Path socket = tempDir.resolve("never-bound.sock");
+        int code = VoiceWardenEngineMain.run(
+                new String[] {"--ipc-socket", socket.toString()},
+                Map.of(IpcAuthToken.ENV_VAR, IpcAuthToken.generate().toHex(),
+                        EngineProcessConfig.PARENT_PID_ENV_VAR, Long.toString(deadPid)));
+        assertEquals(EngineIpcServer.EXIT_OK, code);
+        assertFalse(Files.exists(socket), "dead parent guard must exit before binding the socket");
     }
 
     @Test

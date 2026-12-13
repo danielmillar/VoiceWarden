@@ -83,6 +83,7 @@ class CommandsTest {
     private final List<String> pendingRestartBackends = new ArrayList<>();
 
     private AdminRuntime.ReloadResult reloadResult = AdminRuntime.ReloadResult.ok(List.of());
+    private String engineState = "running";
     private NativeMuteService mutes;
     private ModerationEngine moderation;
     private VoiceWardenCommand vw;
@@ -118,7 +119,7 @@ class CommandsTest {
         lenient().when(runtime.storageStatus()).thenReturn(new AdminRuntime.StorageStatus("SQLITE", true, 0, ""));
         lenient().when(runtime.pipeline()).thenReturn(pipeline);
         lenient().when(runtime.audioStats()).thenReturn(Optional.of(new AudioPipelineStats(100, 100, 0, 0, 5, 1, 1, 0, 0, 0, 0, 0, 0, 0)));
-        lenient().when(runtime.engineState()).thenReturn("running");
+        lenient().when(runtime.engineState()).thenAnswer(inv -> engineState);
         lenient().when(runtime.voiceBackends()).thenAnswer(inv -> backends);
         lenient().when(runtime.pendingRestartVoiceBackends()).thenAnswer(inv -> pendingRestartBackends);
         lenient().when(runtime.rules()).thenReturn(rules);
@@ -288,6 +289,29 @@ class CommandsTest {
         assertTrue(lines.contains(" ✘ Voice chat: no Simple Voice Chat or PlasmoVoice hook is active"));
         assertTrue(lines.contains(" ✔ Word list: 1 flagged patterns, 0 allowed patterns"));
         verify(discord).sendTest(TestTarget.ALL);
+    }
+
+    @Test
+    void selfTestAndStatsReportEngineLoadingModelsAsNotReady() {
+        engineState = "loading models, pid 42, 0 restarts";
+        when(pipeline.status()).thenReturn(new VoiceModerationPipeline.Status(false, true, "ENGLISH", "1.1.0", -1, true,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                new VoiceModerationPipeline.AudioGuardStatus(true, true, true, true, "CED-TINY", 31, 0)));
+
+        run(console, "test");
+        List<String> testLines = said(console);
+        assertTrue(testLines.contains(" ✘ Speech engine: not ready (loading models, pid 42, 0 restarts)"), testLines.toString());
+        assertTrue(testLines.contains(
+                " ✘ Audio guard: mic spam, soundboard, music, sound effects (31 tags) (engine loading models; CED-TINY inactive)"),
+                testLines.toString());
+
+        clearInvocations(console);
+        run(console, "stats");
+        List<String> statsLines = said(console);
+        assertTrue(statsLines.stream().anyMatch(line -> line.contains("Engine: not ready (loading models, pid 42, 0 restarts)")),
+                statsLines.toString());
+        assertTrue(statsLines.stream().anyMatch(line -> line.contains("engine loading models; CED-TINY inactive")),
+                statsLines.toString());
     }
 
     @Test

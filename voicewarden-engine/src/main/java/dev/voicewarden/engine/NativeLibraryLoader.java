@@ -32,9 +32,10 @@ public final class NativeLibraryLoader {
     private final VerifiedDownloader downloader;
     private final NativePlatform platform;
     private final String releaseBase;
+    private final AtomicFileOps.Mover mover;
 
     public NativeLibraryLoader(Path modelsDir, boolean autoDownload, VerifiedDownloader downloader, NativePlatform platform) {
-        this(modelsDir, autoDownload, downloader, platform, RELEASE_BASE);
+        this(modelsDir, autoDownload, downloader, platform, RELEASE_BASE, AtomicFileOps.DEFAULT_MOVER);
     }
 
     NativeLibraryLoader(
@@ -43,11 +44,22 @@ public final class NativeLibraryLoader {
             VerifiedDownloader downloader,
             NativePlatform platform,
             String releaseBase) {
+        this(modelsDir, autoDownload, downloader, platform, releaseBase, AtomicFileOps.DEFAULT_MOVER);
+    }
+
+    NativeLibraryLoader(
+            Path modelsDir,
+            boolean autoDownload,
+            VerifiedDownloader downloader,
+            NativePlatform platform,
+            String releaseBase,
+            AtomicFileOps.Mover mover) {
         this.releaseBase = Objects.requireNonNull(releaseBase, "releaseBase");
         this.modelsDir = Objects.requireNonNull(modelsDir, "modelsDir").toAbsolutePath().normalize();
         this.autoDownload = autoDownload;
         this.downloader = Objects.requireNonNull(downloader, "downloader");
         this.platform = Objects.requireNonNull(platform, "platform");
+        this.mover = Objects.requireNonNull(mover, "mover");
     }
 
     public static String jniFileName() {
@@ -125,7 +137,7 @@ public final class NativeLibraryLoader {
                     Sha256.verify(expected.get(), Sha256.of(jar), jar);
                 }
             }
-            extractFromJar(jar, platform, dir);
+            extractFromJar(jar, platform, dir, mover);
             return dir;
         });
     }
@@ -135,6 +147,11 @@ public final class NativeLibraryLoader {
     }
 
     static void extractFromJar(Path jar, NativePlatform platform, Path destination) throws IOException {
+        extractFromJar(jar, platform, destination, AtomicFileOps.DEFAULT_MOVER);
+    }
+
+    static void extractFromJar(Path jar, NativePlatform platform, Path destination, AtomicFileOps.Mover mover)
+            throws IOException {
         String prefix = platform.resourceDirectory();
         Path staging = destination.resolveSibling(destination.getFileName() + ".extract-" + UUID.randomUUID());
         try (JarFile jarFile = new JarFile(jar.toFile())) {
@@ -160,7 +177,7 @@ public final class NativeLibraryLoader {
                         + prefix + onnxRuntimeFileName() + "; it is not the sherpa-onnx native jar for " + platform.id());
             }
             ArchiveExtractor.deleteRecursively(destination);
-            Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE);
+            AtomicFileOps.moveDirectory(mover, staging, destination);
         } finally {
             ArchiveExtractor.deleteRecursively(staging);
         }

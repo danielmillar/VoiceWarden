@@ -10,7 +10,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -33,10 +32,16 @@ public final class VerifiedDownloader {
 
     private final HttpClient client;
     private final Duration responseTimeout;
+    private final AtomicFileOps.Mover mover;
 
     public VerifiedDownloader(HttpClient client, Duration responseTimeout) {
+        this(client, responseTimeout, AtomicFileOps.DEFAULT_MOVER);
+    }
+
+    VerifiedDownloader(HttpClient client, Duration responseTimeout, AtomicFileOps.Mover mover) {
         this.client = Objects.requireNonNull(client, "client");
         this.responseTimeout = Objects.requireNonNull(responseTimeout, "responseTimeout");
+        this.mover = Objects.requireNonNull(mover, "mover");
     }
 
     public static VerifiedDownloader createDefault() {
@@ -63,25 +68,27 @@ public final class VerifiedDownloader {
             throw new InterruptedIOException("Interrupted while downloading " + url);
         }
         MessageDigest digest = Sha256.newDigest();
-        try (InputStream body = response.body()) {
-            if (response.statusCode() != HTTP_OK) {
-                throw new IOException("Download of " + url + " failed with HTTP " + response.statusCode());
+        try {
+            try (InputStream body = response.body()) {
+                if (response.statusCode() != HTTP_OK) {
+                    throw new IOException("Download of " + url + " failed with HTTP " + response.statusCode());
+                }
+                long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
+                LOG.info("Downloading {} ({})", url, length > 0 ? formatBytes(length) : "unknown size");
+                streamTo(body, part, digest, length);
+                String actual = Sha256.hex(digest);
+                if (expectedSha256.isPresent()) {
+                    Sha256.verify(expectedSha256.get(), actual, part);
+                } else {
+                    LOG.warn("No SHA-256 is pinned for {}; downloaded file hashes to {}. Place '{}' next to it to pin it.",
+                            url, actual, destination.getFileName() + Sha256.SIDECAR_SUFFIX);
+                }
             }
-            long length = response.headers().firstValueAsLong("Content-Length").orElse(-1);
-            LOG.info("Downloading {} ({})", url, length > 0 ? formatBytes(length) : "unknown size");
-            streamTo(body, part, digest, length);
-            String actual = Sha256.hex(digest);
-            if (expectedSha256.isPresent()) {
-                Sha256.verify(expectedSha256.get(), actual, part);
-            } else {
-                LOG.warn("No SHA-256 is pinned for {}; downloaded file hashes to {}. Place '{}' next to it to pin it.",
-                        url, actual, destination.getFileName() + Sha256.SIDECAR_SUFFIX);
-            }
+            AtomicFileOps.moveReplacing(mover, part, destination);
         } catch (IOException | RuntimeException e) {
             Files.deleteIfExists(part);
             throw e;
         }
-        Files.move(part, destination, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private static void streamTo(InputStream body, Path part, MessageDigest digest, long length) throws IOException {

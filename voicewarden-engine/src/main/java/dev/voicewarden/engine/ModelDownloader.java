@@ -4,7 +4,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
@@ -24,11 +23,17 @@ public final class ModelDownloader {
     private final Path modelsDir;
     private final boolean autoDownload;
     private final VerifiedDownloader downloader;
+    private final AtomicFileOps.Mover mover;
 
     public ModelDownloader(Path modelsDir, boolean autoDownload, VerifiedDownloader downloader) {
+        this(modelsDir, autoDownload, downloader, AtomicFileOps.DEFAULT_MOVER);
+    }
+
+    ModelDownloader(Path modelsDir, boolean autoDownload, VerifiedDownloader downloader, AtomicFileOps.Mover mover) {
         this.modelsDir = Objects.requireNonNull(modelsDir, "modelsDir").toAbsolutePath().normalize();
         this.autoDownload = autoDownload;
         this.downloader = Objects.requireNonNull(downloader, "downloader");
+        this.mover = Objects.requireNonNull(mover, "mover");
     }
 
     public Path ensure(ModelArtifact artifact) throws IOException {
@@ -115,7 +120,7 @@ public final class ModelDownloader {
             ModelFiles.discover(artifact.kind(), root);
             writeReadyMarker(root, source);
             ArchiveExtractor.deleteRecursively(target);
-            Files.move(root, target, StandardCopyOption.ATOMIC_MOVE);
+            AtomicFileOps.moveDirectory(mover, root, target);
             LOG.info("Model {} is ready in {}", artifact.id(), target);
         } finally {
             ArchiveExtractor.deleteRecursively(staging);
@@ -151,10 +156,14 @@ public final class ModelDownloader {
         return staging;
     }
 
-    private static void writeReadyMarker(Path target, String source) throws IOException {
+    private void writeReadyMarker(Path target, String source) throws IOException {
         Path marker = target.resolve(READY_MARKER);
         Path tmp = target.resolve(READY_MARKER + ".tmp-" + UUID.randomUUID());
-        Files.writeString(tmp, "source=" + source + "\ninstalled=" + Instant.now() + "\n", StandardCharsets.UTF_8);
-        Files.move(tmp, marker, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        try {
+            Files.writeString(tmp, "source=" + source + "\ninstalled=" + Instant.now() + "\n", StandardCharsets.UTF_8);
+            AtomicFileOps.moveReplacing(mover, tmp, marker);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 }

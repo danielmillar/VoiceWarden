@@ -1,5 +1,6 @@
 package dev.voicewarden.engine;
 
+import dev.voicewarden.core.ipc.EngineProcessConfig;
 import dev.voicewarden.core.ipc.IpcEndpoint;
 import java.nio.file.Path;
 import java.util.Objects;
@@ -14,14 +15,15 @@ public record EngineOptions(
         boolean autoDownload,
         boolean doubleCheck,
         SileroVadSettings sileroVad,
-        AudioTaggingSettings audioTagging) {
+        AudioTaggingSettings audioTagging,
+        long parentPid) {
 
     public static final String ARG_NO_SILERO_VAD = "--no-silero-vad";
     public static final String ARG_VAD_MIN_SPEECH_MS = "--vad-min-speech-ms";
 
     public static final String USAGE = """
-            Usage: voicewarden-engine (--ipc-socket <path> | --ipc-port <port>) [--profile ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] [--models-dir <dir>] [--threads <n>] [--workers <n>] [--max-queued <n>] [--no-auto-download] [--no-double-check] [--no-silero-vad] [--vad-threshold <0-1>] [--vad-min-speech-ms <ms>] [--vad-min-silence-ms <ms>] [--no-audio-tagging] [--audio-tagging-model TINY|MINI]
-            The supervisor passes the IPC auth token in the VOICEWARDEN_IPC_TOKEN environment variable.""";
+            Usage: voicewarden-engine (--ipc-socket <path> | --ipc-port <port>) [--profile ENGLISH|ENGLISH_ACCURATE|MULTILANG|MULTILANG_GLOBAL] [--models-dir <dir>] [--threads <n>] [--workers <n>] [--max-queued <n>] [--no-auto-download] [--no-double-check] [--no-silero-vad] [--vad-threshold <0-1>] [--vad-min-speech-ms <ms>] [--vad-min-silence-ms <ms>] [--no-audio-tagging] [--audio-tagging-model TINY|MINI] [--parent-pid <pid>]
+            The supervisor passes the IPC auth token in VOICEWARDEN_IPC_TOKEN and optionally its PID in VOICEWARDEN_PARENT_PID.""";
 
     public EngineOptions {
         Objects.requireNonNull(endpoint, "endpoint");
@@ -29,6 +31,24 @@ public record EngineOptions(
         Objects.requireNonNull(modelsDir, "modelsDir");
         Objects.requireNonNull(sileroVad, "sileroVad");
         Objects.requireNonNull(audioTagging, "audioTagging");
+        if (parentPid < 0L) {
+            throw new IllegalArgumentException("parentPid must be non-negative, got " + parentPid);
+        }
+    }
+
+    public EngineOptions(
+            IpcEndpoint endpoint,
+            EngineProfile profile,
+            Path modelsDir,
+            int threads,
+            int workers,
+            int maxQueuedPerLane,
+            boolean autoDownload,
+            boolean doubleCheck,
+            SileroVadSettings sileroVad,
+            AudioTaggingSettings audioTagging) {
+        this(endpoint, profile, modelsDir, threads, workers, maxQueuedPerLane, autoDownload, doubleCheck,
+                sileroVad, audioTagging, 0L);
     }
 
     public static int defaultThreads() {
@@ -52,6 +72,7 @@ public record EngineOptions(
         int vadMinSilenceMs = SileroVadSettings.DEFAULT_MIN_SILENCE_MS;
         boolean audioTagging = true;
         AudioTaggingSettings.Model audioTaggingModel = AudioTaggingSettings.Model.TINY;
+        long parentPid = 0L;
         for (int i = 0; i < args.length; i++) {
             String arg = args[i];
             switch (arg) {
@@ -70,6 +91,7 @@ public record EngineOptions(
                 case "--vad-min-silence-ms" -> vadMinSilenceMs = positive(value(args, ++i, arg), arg);
                 case "--no-audio-tagging" -> audioTagging = false;
                 case "--audio-tagging-model" -> audioTaggingModel = AudioTaggingSettings.Model.parse(value(args, ++i, arg));
+                case EngineProcessConfig.ARG_PARENT_PID -> parentPid = positiveLong(value(args, ++i, arg), arg);
                 default -> throw new IllegalArgumentException("Unknown engine argument '" + arg + "'");
             }
         }
@@ -88,7 +110,8 @@ public record EngineOptions(
         return new EngineOptions(endpoint, profile, modelsDir.toAbsolutePath().normalize(), threads, workers, maxQueued,
                 autoDownload, doubleCheck,
                 new SileroVadSettings(sileroVad, vadThreshold, vadMinSpeechMs, vadMinSilenceMs),
-                new AudioTaggingSettings(audioTagging, audioTaggingModel));
+                new AudioTaggingSettings(audioTagging, audioTaggingModel),
+                parentPid);
     }
 
     private static String value(String[] args, int index, String flag) {
@@ -110,6 +133,18 @@ public record EngineOptions(
         try {
             int parsed = Integer.parseInt(value.trim());
             if (parsed < 1) {
+                throw new IllegalArgumentException(flag + " must be at least 1, got " + value);
+            }
+            return parsed;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(flag + " must be a whole number, got '" + value + "'", e);
+        }
+    }
+
+    static long positiveLong(String value, String flag) {
+        try {
+            long parsed = Long.parseLong(value.trim());
+            if (parsed < 1L) {
                 throw new IllegalArgumentException(flag + " must be at least 1, got " + value);
             }
             return parsed;

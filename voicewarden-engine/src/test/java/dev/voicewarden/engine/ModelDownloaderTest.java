@@ -7,13 +7,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -21,6 +27,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -334,6 +341,73 @@ class ModelDownloaderTest {
             downloader(models, true).ensure(vad);
             assertEquals(2, server.requests.get());
             assertTrue(Arrays.equals(VAD_BYTES, Files.readAllBytes(dir.resolve(VAD_FILE))));
+        }
+    }
+
+    @Test
+    void fallsBackToNonAtomicMoveForArchiveSingleFileAndReadyMarker() throws IOException {
+        Path models = tmp.resolve("models");
+        AtomicInteger atomicRejections = new AtomicInteger();
+        AtomicFileOps.Mover noAtomicMover = (source, target, options) -> {
+            for (CopyOption option : options) {
+                if (option == StandardCopyOption.ATOMIC_MOVE) {
+                    atomicRejections.incrementAndGet();
+                    throw new AtomicMoveNotSupportedException(source.toString(), target.toString(), "simulated overlayfs");
+                }
+            }
+            Files.move(source, target, options);
+        };
+        VerifiedDownloader verified = new VerifiedDownloader(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build(),
+                Duration.ofSeconds(15),
+                noAtomicMover);
+        ModelDownloader modelDownloader = new ModelDownloader(models, true, verified, noAtomicMover);
+
+        try (TestArchives.FileServer archiveServer = new TestArchives.FileServer(PATH, archiveBytes);
+                TestArchives.FileServer vadServer = new TestArchives.FileServer("/" + VAD_FILE, VAD_BYTES)) {
+            Path archiveDir = modelDownloader.ensure(artifact(archiveServer.uri(PATH), archiveSha));
+            assertEquals(models.resolve(ID), archiveDir);
+            assertTrue(Files.isRegularFile(archiveDir.resolve("encoder.onnx")));
+            assertTrue(Files.isRegularFile(archiveDir.resolve(ModelDownloader.READY_MARKER)));
+
+            Path vadDir = modelDownloader.ensure(vadArtifact(vadServer.uri("/" + VAD_FILE), vadSha()));
+            assertEquals(models.resolve("silero-vad"), vadDir);
+            assertTrue(Arrays.equals(VAD_BYTES, Files.readAllBytes(vadDir.resolve(VAD_FILE))));
+            assertTrue(Files.isRegularFile(vadDir.resolve(ModelDownloader.READY_MARKER)));
+        }
+        assertEquals(6, atomicRejections.get(),
+                "expected fallback for .part download, .ready marker, and directory publish on both models");
+        assertNoLeftovers(models);
+    }
+
+    @Test
+    void cleansUpReadyMarkerAndPartFilesWhenMoveFails() throws IOException {
+        Path models = tmp.resolve("models");
+        AtomicFileOps.Mover failingMover = (source, target, options) -> {
+            throw new IOException("simulated move failure");
+        };
+        VerifiedDownloader failingHttp = new VerifiedDownloader(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build(),
+                Duration.ofSeconds(15),
+                failingMover);
+        try (TestArchives.FileServer server = new TestArchives.FileServer("/" + VAD_FILE, VAD_BYTES)) {
+            Path destination = tmp.resolve("downloaded.onnx");
+            assertThrows(IOException.class,
+                    () -> failingHttp.download(server.uri("/" + VAD_FILE), destination, Optional.of(vadSha())));
+            assertFalse(Files.exists(destination));
+            assertFalse(Files.exists(tmp.resolve("downloaded.onnx" + VerifiedDownloader.PART_SUFFIX)),
+                    ".part file must be deleted if final move fails");
+        }
+
+        Path manualDir = models.resolve(ID);
+        TestArchives.touch(manualDir, "encoder.onnx", "decoder.onnx", "joiner.onnx", "tokens.txt");
+        ModelDownloader failingMarker = new ModelDownloader(models, false, VerifiedDownloader.createDefault(), failingMover);
+        assertThrows(IOException.class, () -> failingMarker.ensure(artifact(URI.create("http://127.0.0.1:9/"), null)));
+        try (Stream<Path> list = Files.list(manualDir)) {
+            List<String> tmpMarkers = list.map(p -> p.getFileName().toString())
+                    .filter(name -> name.startsWith(ModelDownloader.READY_MARKER + ".tmp-"))
+                    .toList();
+            assertTrue(tmpMarkers.isEmpty(), "temporary ready marker leaked after move failure: " + tmpMarkers);
         }
     }
 

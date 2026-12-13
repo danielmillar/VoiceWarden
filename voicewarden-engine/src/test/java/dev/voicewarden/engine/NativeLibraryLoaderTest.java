@@ -7,11 +7,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.CopyOption;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -57,6 +65,43 @@ class NativeLibraryLoaderTest {
             assertTrue(Files.isRegularFile(loader.nativeRoot().resolve(loader.jarFileName())));
             loader.installNativeLibraries();
             assertEquals(1, server.requests.get(), "installed libraries must not be downloaded again");
+        }
+    }
+
+    @Test
+    void fallsBackToNonAtomicMoveWhenDownloadingAndExtractingNativeLibraries() throws IOException {
+        Path fixture = tmp.resolve("fixture.jar");
+        writeNativeJar(fixture, NativePlatform.LINUX_X64);
+        String path = "/v2.0.3/sherpa-onnx-native-lib-linux-x64-2.0.3.jar";
+        AtomicInteger atomicRejections = new AtomicInteger();
+        AtomicFileOps.Mover noAtomicMover = (source, target, options) -> {
+            for (CopyOption option : options) {
+                if (option == StandardCopyOption.ATOMIC_MOVE) {
+                    atomicRejections.incrementAndGet();
+                    throw new AtomicMoveNotSupportedException(source.toString(), target.toString(), "simulated non-atomic fs");
+                }
+            }
+            Files.move(source, target, options);
+        };
+        VerifiedDownloader verified = new VerifiedDownloader(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build(),
+                Duration.ofSeconds(15),
+                noAtomicMover);
+        try (TestArchives.FileServer server = new TestArchives.FileServer(path, Files.readAllBytes(fixture))) {
+            NativeLibraryLoader loader = new NativeLibraryLoader(
+                    tmp.resolve("models"), true, verified, NativePlatform.LINUX_X64, server.uri("/").toString(), noAtomicMover);
+            Path dir = loader.installNativeLibraries();
+            assertEquals(loader.extractedLibraryDir(), dir);
+            assertTrue(NativeLibraryLoader.hasLibraries(dir));
+            assertEquals("jni", Files.readString(dir.resolve(NativeLibraryLoader.jniFileName())));
+            assertEquals(2, atomicRejections.get(),
+                    "expected fallback for both native jar download and extracted directory publish");
+            try (Stream<Path> list = Files.list(loader.nativeRoot())) {
+                List<String> leftovers = list.map(p -> p.getFileName().toString())
+                        .filter(name -> name.contains(".extract-") || name.endsWith(VerifiedDownloader.PART_SUFFIX))
+                        .toList();
+                assertTrue(leftovers.isEmpty(), "temporary files left behind: " + leftovers);
+            }
         }
     }
 

@@ -1,6 +1,8 @@
 package dev.voicewarden.core.ipc;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
@@ -11,11 +13,15 @@ public final class FakeEngineMain {
     static final UUID HANG = new UUID(0xC0FFEEL, 2L);
     static final UUID FREEZE = new UUID(0xC0FFEEL, 3L);
     static final String EXIT_ON_START = "--exit-on-start";
+    static final String READY_FILE = "--ready-file";
+    static final String EXIT_AFTER_CONNECT = "--exit-after-connect";
     static final int CRASH_EXIT_CODE = 42;
 
     private static final long SELF_DESTRUCT_MS = 90_000;
 
     private static volatile boolean hung;
+    private static volatile Path readyFile;
+    private static volatile boolean exitAfterConnect;
 
     private FakeEngineMain() {
     }
@@ -27,6 +33,11 @@ public final class FakeEngineMain {
             System.err.println("fake-engine refusing to start");
             System.exit(3);
         }
+        int readyIndex = argList.indexOf(READY_FILE);
+        if (readyIndex >= 0 && readyIndex + 1 < argList.size()) {
+            readyFile = Path.of(argList.get(readyIndex + 1));
+        }
+        exitAfterConnect = argList.contains(EXIT_AFTER_CONNECT);
         IpcAuthToken token = IpcAuthToken.fromEnvironment();
         IpcEndpoint endpoint = IpcEndpoint.fromEngineArgs(args);
         String profile = argList.get(argList.indexOf(EngineProcessConfig.ARG_PROFILE) + 1);
@@ -66,6 +77,15 @@ public final class FakeEngineMain {
                 if (message instanceof IpcMessage.Ping && hung) {
                     continue;
                 }
+                if (message instanceof IpcMessage.EngineStatusRequest) {
+                    if (exitAfterConnect && !isReady()) {
+                        System.out.println("fake-engine failing during model load");
+                        System.out.flush();
+                        Runtime.getRuntime().halt(CRASH_EXIT_CODE);
+                    }
+                    connection.send(new IpcMessage.EngineStatusResponse(0, 0, 0, 0, 0, 0, "ENGLISH", isReady()));
+                    continue;
+                }
                 IpcMessage reply = EchoEngineServer.reply(message);
                 if (reply != null) {
                     connection.send(reply);
@@ -74,6 +94,11 @@ public final class FakeEngineMain {
         } catch (IOException e) {
             return;
         }
+    }
+
+    private static boolean isReady() {
+        Path marker = readyFile;
+        return marker == null || Files.exists(marker);
     }
 
     private static void freezeForever() {

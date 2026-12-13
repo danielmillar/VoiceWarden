@@ -36,6 +36,25 @@ class UnixSocketIpcEndToEndTest extends AbstractIpcEndToEndTest {
     }
 
     @Test
+    void repeatedCloseDoesNotDeleteReplacementSocket() throws Exception {
+        IpcEndpoint.Unix endpoint = (IpcEndpoint.Unix) newEndpoint();
+        IpcServerChannel first = IpcServerChannel.bind(endpoint, token, HANDSHAKE, "1.0", "ENGLISH");
+        assertTrue(Files.exists(endpoint.socketPath()));
+        first.close();
+        assertFalse(Files.exists(endpoint.socketPath()));
+
+        server = new EchoEngineServer(endpoint, token, HANDSHAKE, "ENGLISH");
+        assertTrue(Files.exists(endpoint.socketPath()));
+
+        first.close();
+
+        assertTrue(Files.exists(endpoint.socketPath()), "second close on old channel must not delete replacement socket");
+        try (EngineClient client = EngineClient.connect(endpoint, token, HANDSHAKE, EngineResultListener.NONE)) {
+            assertTrue(client.isConnected());
+        }
+    }
+
+    @Test
     void socketFileIsOwnerOnlyAndRemovedOnClose() throws Exception {
         startServer(HANDSHAKE);
         Path socket = ((IpcEndpoint.Unix) server.endpoint()).socketPath();
