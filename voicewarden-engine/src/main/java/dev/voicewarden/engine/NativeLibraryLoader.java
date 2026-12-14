@@ -18,7 +18,7 @@ import org.slf4j.LoggerFactory;
 
 public final class NativeLibraryLoader {
 
-    public static final String SHERPA_VERSION = "2.0.3";
+    public static final String SHERPA_VERSION = "2.0.4";
     public static final String NATIVE_PATH_PROPERTY = "sherpa_onnx.native.path";
     public static final String JNI_LIBRARY = "sherpa-onnx-jni";
     public static final String ONNXRUNTIME_LIBRARY = "onnxruntime";

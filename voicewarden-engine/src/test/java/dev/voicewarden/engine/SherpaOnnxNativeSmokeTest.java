@@ -44,8 +44,8 @@ class SherpaOnnxNativeSmokeTest {
     }
 
     @Test
-    void discoversParakeetV2AccurateLayout() throws IOException {
-        Path dir = tmp.resolve("parakeet-v2");
+    void discoversParakeetUnifiedAccurateLayout() throws IOException {
+        Path dir = tmp.resolve("parakeet-unified");
         TestArchives.touch(dir, "tokens.txt", "joiner.int8.onnx", "decoder.int8.onnx", "encoder.int8.onnx");
         ModelFiles.Transducer files = assertInstanceOf(ModelFiles.Transducer.class,
                 ModelFiles.discover(EngineProfile.ENGLISH_ACCURATE.primary().kind(), dir));
