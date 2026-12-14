@@ -56,7 +56,7 @@ class NativeLibraryLoaderTest {
     void downloadsTheJarWhenAutoDownloadIsOn() throws IOException {
         Path fixture = tmp.resolve("fixture.jar");
         writeNativeJar(fixture, NativePlatform.LINUX_AARCH64);
-        String path = "/v2.0.3/sherpa-onnx-native-lib-linux-aarch64-2.0.3.jar";
+        String path = "/v%1$s/sherpa-onnx-native-lib-linux-aarch64-%1$s.jar".formatted(NativeLibraryLoader.SHERPA_VERSION);
         try (TestArchives.FileServer server = new TestArchives.FileServer(path, Files.readAllBytes(fixture))) {
             NativeLibraryLoader loader = new NativeLibraryLoader(tmp.resolve("models"), true,
                     VerifiedDownloader.createDefault(), NativePlatform.LINUX_AARCH64, server.uri("/").toString());
@@ -72,7 +72,7 @@ class NativeLibraryLoaderTest {
     void fallsBackToNonAtomicMoveWhenDownloadingAndExtractingNativeLibraries() throws IOException {
         Path fixture = tmp.resolve("fixture.jar");
         writeNativeJar(fixture, NativePlatform.LINUX_X64);
-        String path = "/v2.0.3/sherpa-onnx-native-lib-linux-x64-2.0.3.jar";
+        String path = "/v%1$s/sherpa-onnx-native-lib-linux-x64-%1$s.jar".formatted(NativeLibraryLoader.SHERPA_VERSION);
         AtomicInteger atomicRejections = new AtomicInteger();
         AtomicFileOps.Mover noAtomicMover = (source, target, options) -> {
             for (CopyOption option : options) {

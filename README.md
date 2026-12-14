@@ -33,7 +33,7 @@ Select a profile under `engine.profile` in `config.yml`. Missing models, `silero
 
 | Profile | Primary model | Verifier (Double Check) | Typical RAM |
 |---|---|---|---|
-| `ENGLISH_ACCURATE` (default) | NeMo Parakeet TDT 0.6B v2 (INT8) | None | Up to 1.6 GB |
+| `ENGLISH_ACCURATE` (default) | NeMo Parakeet Unified EN 0.6B (offline INT8) | None | Up to 1.6 GB |
 | `ENGLISH` | Streaming Zipformer Kroko EN | Whisper Distil-Small EN | 700–950 MB |
 | `MULTILANG` | NeMo Parakeet TDT 0.6B v3 (INT8, 25 European languages) | None | 1.2–1.5 GB |
 | `MULTILANG_GLOBAL` | Whisper Turbo (99 languages) | None | 1.8–2.2 GB |

@@ -21,8 +21,8 @@ public enum EngineProfile {
             "en"),
     ENGLISH_ACCURATE(
             ModelArtifact.sherpaRelease(
-                    "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
-                    "6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714",
+                    "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming",
+                    "99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150",
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
             ModelArtifact.sherpaRelease(
@@ -35,7 +35,7 @@ public enum EngineProfile {
     MULTILANG(
             ModelArtifact.sherpaRelease(
                     "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-                    "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+                    "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
                     ModelKind.OFFLINE_TRANSDUCER,
                     "nemo_transducer"),
             null,
